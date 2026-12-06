@@ -1,0 +1,71 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Abstract Thermostats",
+        "description": "Select a Thermostat rooms controller automation. One climate device is created per configured room.",
+        "data": {
+          "automation_entity_id": "Rooms automation"
+        }
+      }
+    },
+    "error": {
+      "invalid_automation": "Not a loaded thermostat_rooms automation.",
+      "no_rooms": "That automation has no rooms configured."
+    },
+    "abort": {
+      "already_configured": "Already configured for that automation.",
+      "no_automations": "No thermostat_rooms automations found. Create one from the Thermostat rooms controller blueprint first."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Reload rooms",
+        "description": "Submit to reload climate devices from {automation}."
+      }
+    }
+  },
+  "entity": {
+    "climate": {
+      "room": {
+        "name": null,
+        "state_attributes": {
+          "temperature_sensor_entity_ids": {
+            "name": "Temperature sensors"
+          },
+          "radiator_valve_entity_ids": {
+            "name": "Radiator valves"
+          },
+          "air_conditioning_entity_ids": {
+            "name": "Air conditioning"
+          },
+          "central_heating_entity_id": {
+            "name": "Central heating"
+          },
+          "room_temperature_source": {
+            "name": "Temperature source"
+          },
+          "control_path": {
+            "name": "Control path"
+          },
+          "setpoint_actions": {
+            "name": "Setpoint actions"
+          },
+          "heat_max_offset": {
+            "name": "Heating max offset"
+          },
+          "cool_max_offset": {
+            "name": "Cooling max offset"
+          },
+          "automation_entity_id": {
+            "name": "Rooms automation"
+          },
+          "area_id": {
+            "name": "Area"
+          }
+        }
+      }
+    }
+  }
+}

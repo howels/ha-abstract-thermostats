@@ -1,0 +1,9 @@
+{
+  "entity": {
+    "climate": {
+      "room": {
+        "default": "mdi:home-thermometer"
+      }
+    }
+  }
+}
