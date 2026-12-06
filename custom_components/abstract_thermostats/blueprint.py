@@ -117,13 +117,25 @@ def async_list_thermostat_automations(hass: HomeAssistant) -> list[tuple[str, st
 def async_get_automation_raw_config(
     hass: HomeAssistant, entity_id: str
 ) -> dict[str, Any] | None:
-    """Return the raw automation config that still contains use_blueprint."""
+    """Return the blueprint instance config (path + inputs) for an automation.
+
+    Home Assistant expands blueprints at load time. ``AutomationEntity.raw_config``
+    is the substituted automation and no longer contains ``use_blueprint``. The
+    instance that still has path and inputs is stored as ``_blueprint_inputs``
+    (the same object ``referenced_blueprint`` reads).
+    """
     component = _automation_component(hass)
     if component is None:
         return None
     entity = component.get_entity(entity_id)
     if entity is None:
         return None
+
+    blueprint_inputs = getattr(entity, "_blueprint_inputs", None)
+    if isinstance(blueprint_inputs, dict):
+        return blueprint_inputs
+
+    # Non-blueprint automations, or an older HA shape: fall back to raw_config.
     raw = getattr(entity, "raw_config", None)
     return raw if isinstance(raw, dict) else None
 
