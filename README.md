@@ -40,6 +40,10 @@ Entity-id attributes render as links in the more-info dialog.
 
 After changing rooms or policy on that automation, open the integration options and submit **Reload rooms**, or wait for the one-minute refresh of targets and setpoints. Adding or removing rooms requires that reload so climate devices are recreated.
 
+## Startup
+
+Setup reads the bound automation once and yields. If that automation is not loaded yet, the entry raises `ConfigEntryNotReady` and platforms stay unloaded so registry rows remain. Home Assistant retries after startup (same pattern as MoonLight / WLED). Actuator `climate` and `text` service calls are non-blocking, so an offline TRV or AC cannot stall Core. Control apply waits until Core is `running`.
+
 ## Requirements
 
 - Home Assistant 2025.1 or newer

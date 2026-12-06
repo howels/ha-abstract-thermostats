@@ -188,7 +188,11 @@ def _unit_limits(
 async def _async_set_hvac_mode(
     hass: HomeAssistant, entity_id: str, mode: HVACMode
 ) -> bool:
-    """Set HVAC mode. Return False if unsupported or the call failed."""
+    """Queue an HVAC mode change without waiting for the target device.
+
+    Non-blocking calls keep Core free when a TRV or AC is offline or slow, the
+    same rule MoonLight applied to bounded connect waits.
+    """
     if not supports_mode(hass, entity_id, mode):
         return False
     try:
@@ -196,7 +200,7 @@ async def _async_set_hvac_mode(
             CLIMATE_DOMAIN,
             SERVICE_SET_HVAC_MODE,
             {ATTR_ENTITY_ID: entity_id, "hvac_mode": mode},
-            blocking=True,
+            blocking=False,
         )
     except HomeAssistantError:
         _LOGGER.exception("Failed to set %s to %s", entity_id, mode)
@@ -207,13 +211,13 @@ async def _async_set_hvac_mode(
 async def _async_set_temperature(
     hass: HomeAssistant, entity_id: str, temperature: float
 ) -> bool:
-    """Set temperature. Return False if the call failed."""
+    """Queue a temperature change without waiting for the target device."""
     try:
         await hass.services.async_call(
             CLIMATE_DOMAIN,
             SERVICE_SET_TEMPERATURE,
             {ATTR_ENTITY_ID: entity_id, ATTR_TEMPERATURE: temperature},
-            blocking=True,
+            blocking=False,
         )
     except HomeAssistantError:
         _LOGGER.exception("Failed to set temperature on %s", entity_id)

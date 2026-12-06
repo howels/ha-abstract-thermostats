@@ -18,11 +18,11 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     ATTR_ENTITY_ID,
     ATTR_TEMPERATURE,
+    EVENT_HOMEASSISTANT_STARTED,
     PRECISION_HALVES,
     UnitOfTemperature,
 )
-from homeassistant.core import Event, HomeAssistant, State, callback
-from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
+from homeassistant.core import CoreState, Event, HomeAssistant, State, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -50,7 +50,6 @@ from .const import (
     ATTR_ROOM_TEMPERATURE_SOURCE,
     ATTR_SETPOINT_ACTIONS,
     ATTR_TEMPERATURE_SENSOR_ENTITY_IDS,
-    CONF_AUTOMATION_ENTITY_ID,
     DEFAULT_TARGET_TEMP,
     DOMAIN,
     EVENT_THERMOSTAT_ROOM_SET,
@@ -60,6 +59,7 @@ from .const import (
     PATH_OFF,
     ROLE_ROOM,
     SOURCE_LABELS,
+    SOURCE_NONE,
     TEMP_STEP,
     UPDATE_INTERVAL_SECONDS,
 )
@@ -73,7 +73,7 @@ from .members import (
     discover_room_members,
     unique_preserve_order,
 )
-from .models import ControlResult, SetpointAction
+from .models import ControlResult, RoomMembers, SetpointAction
 
 SUPPORTED_HVAC_MODES = [
     HVACMode.OFF,
@@ -88,21 +88,12 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up one Climate entity per configured room."""
-    automation_entity_id = entry.data[CONF_AUTOMATION_ENTITY_ID]
-    config = async_read_blueprint_config(hass, automation_entity_id)
-    if config is None:
-        raise ConfigEntryNotReady(
-            f"Thermostat rooms automation {automation_entity_id} is not loaded"
-        )
-    if not config.rooms:
-        raise ConfigEntryError(
-            f"Automation {automation_entity_id} has no rooms configured"
-        )
+    """Create one Climate entity per room from config resolved in integration setup.
 
-    hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN][entry.entry_id] = {"config": config}
-
+    Readiness was decided in ``async_setup_entry`` for the domain: platforms stay
+    unloaded while the automation is missing, matching MoonLight / WLED.
+    """
+    config = hass.data[DOMAIN][entry.entry_id]["config"]
     async_add_entities(
         [
             AbstractRoomClimate(hass, entry, config, room)
@@ -137,7 +128,7 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         config: ThermostatBlueprintConfig,
         room: RoomConfig,
     ) -> None:
-        """Initialize one room climate from blueprint config."""
+        """Store room config. Registry discovery runs after the entity is added."""
         self._entry = entry
         self._config = config
         self._room = room
@@ -149,7 +140,15 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         self._attr_hvac_action = HVACAction.OFF
         self._control_path = PATH_OFF
         self._last_actions: list[SetpointAction] = []
-        self._members = discover_room_members(hass, room, config)
+        # Empty until async_added_to_hass — avoids registry walks during platform add.
+        self._members = RoomMembers(
+            trvs=[],
+            acs=[],
+            sensors=[],
+            room_temp=None,
+            has_external=False,
+            temperature_source=SOURCE_NONE,
+        )
 
         area_name = async_room_display_name(hass, room)
         self._attr_device_info = DeviceInfo(
@@ -212,6 +211,14 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
             self.hass.bus.async_listen(EVENT_THERMOSTAT_ROOM_SET, self._async_dial_set)
         )
         self.async_on_remove(self._async_unsubscribe_members)
+        if self.hass.state is CoreState.running:
+            self.hass.async_create_task(self._async_apply_if_active())
+        else:
+            self.async_on_remove(
+                self.hass.bus.async_listen_once(
+                    EVENT_HOMEASSISTANT_STARTED, self._async_core_started
+                )
+            )
         self.async_write_ha_state()
 
     def _restore_last_state(self, last: State | None) -> None:
@@ -303,7 +310,7 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
             TEXT_DOMAIN,
             "set_value",
             {ATTR_ENTITY_ID: entity_id, "value": value},
-            blocking=True,
+            blocking=False,
         )
 
     def _member_entity_ids(self) -> list[str]:
@@ -359,7 +366,25 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         self._retarget_listeners()
         self.async_write_ha_state()
 
+    def _core_ready_for_control(self) -> bool:
+        """Refuse actuator work while Home Assistant is still starting or stopping."""
+        return self.hass.state is CoreState.running
+
+    async def _async_core_started(self, _event: Event) -> None:
+        """Drive actuators once after startup finishes, without waiting for the interval."""
+        await self._async_apply_if_active()
+
+    async def _async_apply_if_active(self) -> None:
+        if (
+            self._attr_hvac_mode != HVACMode.OFF
+            and self._attr_target_temperature is not None
+        ):
+            await self._async_apply()
+
     async def _async_interval(self, _now: Any) -> None:
+        if not self._core_ready_for_control():
+            return
+
         refreshed = async_read_blueprint_config(
             self.hass, self._config.automation_entity_id
         )
@@ -391,6 +416,10 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
 
     async def _async_apply(self) -> None:
         if self._attr_target_temperature is None:
+            return
+        if not self._core_ready_for_control():
+            # Keep mode and target; drive actuators once Core is running.
+            self.async_write_ha_state()
             return
         self._applying = True
         try:
