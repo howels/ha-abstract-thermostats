@@ -6,7 +6,6 @@ from dataclasses import dataclass
 import logging
 from typing import Any
 
-from homeassistant.components.blueprint import CONF_USE_BLUEPRINT
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
 
@@ -23,6 +22,10 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+# Literal matches homeassistant.components.blueprint.CONF_USE_BLUEPRINT. Keep the
+# string here so config_flow import does not pull the blueprint component.
+CONF_USE_BLUEPRINT = "use_blueprint"
 
 
 @dataclass(slots=True, frozen=True)

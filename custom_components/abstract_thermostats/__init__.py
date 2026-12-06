@@ -22,12 +22,6 @@ _LOGGER = logging.getLogger(__name__)
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
-async def async_setup(hass: HomeAssistant, config: dict) -> bool:
-    """Register the domain. Config entries are set up separately."""
-    hass.data.setdefault(DOMAIN, {})
-    return True
-
-
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Resolve blueprint rooms, then register climate platforms.
 
@@ -35,7 +29,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     rows from a previous run remain while the entry is not ready.
     """
     automation_entity_id = entry.data[CONF_AUTOMATION_ENTITY_ID]
-    config = async_read_blueprint_config(hass, automation_entity_id)
+    try:
+        config = async_read_blueprint_config(hass, automation_entity_id)
+    except Exception as err:
+        _LOGGER.exception(
+            "Failed reading thermostat rooms config from %s", automation_entity_id
+        )
+        raise ConfigEntryNotReady(
+            f"Thermostat rooms automation {automation_entity_id} could not be read"
+        ) from err
+
     if config is None:
         raise ConfigEntryNotReady(
             f"Thermostat rooms automation {automation_entity_id} is not loaded"
@@ -54,7 +57,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
     return True
 
 
@@ -64,8 +66,3 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if unload_ok:
         hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
     return unload_ok
-
-
-async def _async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Reload when the config entry or its options change."""
-    await hass.config_entries.async_reload(entry.entry_id)

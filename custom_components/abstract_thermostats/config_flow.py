@@ -2,24 +2,31 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import voluptuous as vol
 
 from homeassistant.config_entries import (
-    ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
-    OptionsFlow,
+    OptionsFlowWithReload,
 )
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 
-from .blueprint import (
-    async_list_thermostat_automations,
-    async_read_blueprint_config,
+from .blueprint import async_read_blueprint_config
+from .const import AUTOMATION_DOMAIN, CONF_AUTOMATION_ENTITY_ID, DOMAIN
+
+_LOGGER = logging.getLogger(__name__)
+
+_USER_SCHEMA = vol.Schema(
+    {
+        vol.Required(CONF_AUTOMATION_ENTITY_ID): selector.EntitySelector(
+            selector.EntitySelectorConfig(domain=AUTOMATION_DOMAIN)
+        )
+    }
 )
-from .const import CONF_AUTOMATION_ENTITY_ID, DOMAIN
 
 
 class AbstractThermostatsConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -29,7 +36,9 @@ class AbstractThermostatsConfigFlow(ConfigFlow, domain=DOMAIN):
 
     @staticmethod
     @callback
-    def async_get_options_flow(_config_entry: ConfigEntry) -> OptionsFlow:
+    def async_get_options_flow(
+        _config_entry: Any,
+    ) -> AbstractThermostatsOptionsFlow:
         """Return the options flow handler."""
         return AbstractThermostatsOptionsFlow()
 
@@ -38,50 +47,39 @@ class AbstractThermostatsConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Ask which thermostat rooms automation to bind."""
         errors: dict[str, str] = {}
-        automations = async_list_thermostat_automations(self.hass)
-
-        if not automations:
-            return self.async_abort(reason="no_automations")
-
-        options = [
-            selector.SelectOptionDict(value=entity_id, label=name)
-            for entity_id, name in automations
-        ]
 
         if user_input is not None:
             entity_id = user_input[CONF_AUTOMATION_ENTITY_ID]
             await self.async_set_unique_id(entity_id)
             self._abort_if_unique_id_configured()
 
-            config = async_read_blueprint_config(self.hass, entity_id)
-            if config is None:
-                errors["base"] = "invalid_automation"
-            elif not config.rooms:
-                errors["base"] = "no_rooms"
-            else:
-                state = self.hass.states.get(entity_id)
-                return self.async_create_entry(
-                    title=state.name if state else entity_id,
-                    data={CONF_AUTOMATION_ENTITY_ID: entity_id},
+            try:
+                config = async_read_blueprint_config(self.hass, entity_id)
+            except Exception:  # noqa: BLE001 — surface as a form error, never crash the flow
+                _LOGGER.exception(
+                    "Failed reading thermostat rooms config from %s", entity_id
                 )
+                errors["base"] = "invalid_automation"
+            else:
+                if config is None:
+                    errors["base"] = "invalid_automation"
+                elif not config.rooms:
+                    errors["base"] = "no_rooms"
+                else:
+                    state = self.hass.states.get(entity_id)
+                    return self.async_create_entry(
+                        title=state.name if state else entity_id,
+                        data={CONF_AUTOMATION_ENTITY_ID: entity_id},
+                    )
 
         return self.async_show_form(
             step_id="user",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(CONF_AUTOMATION_ENTITY_ID): selector.SelectSelector(
-                        selector.SelectSelectorConfig(
-                            options=options,
-                            mode=selector.SelectSelectorMode.DROPDOWN,
-                        )
-                    )
-                }
-            ),
+            data_schema=_USER_SCHEMA,
             errors=errors,
         )
 
 
-class AbstractThermostatsOptionsFlow(OptionsFlow):
+class AbstractThermostatsOptionsFlow(OptionsFlowWithReload):
     """Reload climate devices from the bound automation."""
 
     async def async_step_init(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import timedelta
+import logging
 from typing import Any
 
 from homeassistant.components.climate import (
@@ -24,13 +25,15 @@ from homeassistant.const import (
 )
 from homeassistant.core import CoreState, Event, HomeAssistant, State, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
-from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import (
     async_track_state_change_event,
     async_track_time_interval,
 )
 from homeassistant.helpers.restore_state import RestoreEntity
+
+_LOGGER = logging.getLogger(__name__)
 
 from .blueprint import (
     RoomConfig,
@@ -187,18 +190,25 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         await super().async_added_to_hass()
         self._restore_last_state(await self.async_get_last_state())
 
-        ent_reg = er.async_get(self.hass)
-        if ent_reg.async_get(self.entity_id):
-            ent_reg.async_update_entity(self.entity_id, area_id=self._room.area_id)
+        try:
+            ent_reg = er.async_get(self.hass)
+            if ent_reg.async_get(self.entity_id):
+                ent_reg.async_update_entity(
+                    self.entity_id, area_id=self._room.area_id
+                )
 
-        self._link_via_thermostat_device()
+            self._link_via_thermostat_device()
 
-        stored = self._read_stored_target()
-        if stored is not None:
-            self._attr_target_temperature = stored
+            stored = self._read_stored_target()
+            if stored is not None:
+                self._attr_target_temperature = stored
 
-        self._refresh_from_members()
-        self._retarget_listeners()
+            self._refresh_from_members()
+            self._retarget_listeners()
+        except Exception:  # noqa: BLE001 — entity must remain available
+            _LOGGER.exception(
+                "Failed to initialise room climate for area %s", self._room.area_id
+            )
 
         self.async_on_remove(
             async_track_time_interval(
@@ -212,7 +222,11 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         )
         self.async_on_remove(self._async_unsubscribe_members)
         if self.hass.state is CoreState.running:
-            self.hass.async_create_task(self._async_apply_if_active())
+            self._entry.async_create_task(
+                self.hass,
+                self._async_apply_if_active(),
+                f"{DOMAIN}_apply_{self._room.area_id}",
+            )
         else:
             self.async_on_remove(
                 self.hass.bus.async_listen_once(
@@ -433,6 +447,10 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
             )
             self._apply_result(result)
             self.async_write_ha_state()
+        except Exception:  # noqa: BLE001 — never fail the entity or Core on actuator errors
+            _LOGGER.exception(
+                "Failed to apply control for area %s", self._room.area_id
+            )
         finally:
             self._applying = False
 

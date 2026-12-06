@@ -5,7 +5,10 @@
         "title": "Abstract Thermostats",
         "description": "Select a Thermostat rooms controller automation. One climate device is created per configured room.",
         "data": {
-          "automation_entity_id": "Rooms automation"
+          "automation_entity_id": "Thermostat rooms automation"
+        },
+        "data_description": {
+          "automation_entity_id": "Choose the automation created from the Thermostat rooms controller blueprint."
         }
       }
     },

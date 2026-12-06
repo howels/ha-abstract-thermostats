@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -36,28 +37,48 @@ async def async_get_config_entry_diagnostics(
                     "cool_max_offset": room.cool_max_offset,
                     "temperature_source": members.temperature_source,
                     "room_temp": members.room_temp,
-                    "sensors": members.sensors,
-                    "radiator_valves": members.trvs,
-                    "air_conditioning": members.acs,
+                    "sensors": list(members.sensors),
+                    "radiator_valves": list(members.trvs),
+                    "air_conditioning": list(members.acs),
                 }
             )
         blueprint = {
             "automation_entity_id": config.automation_entity_id,
             "blueprint_path": config.blueprint_path,
             "central_climate": config.central_climate,
+            "exclude_label": config.exclude_label,
             "limit_trvs_to_central": config.limit_trvs_to_central,
             "raise_central": config.raise_central,
+            "raise_central_max": config.raise_central_max,
             "ac_policy": config.ac_policy,
             "ac_assist": config.ac_assist,
+            "ac_assist_gap": config.ac_assist_gap,
             "runaway_guard": config.runaway_guard,
+            "runaway_guard_tolerance": config.runaway_guard_tolerance,
+            "thermostat_device_id": config.thermostat_device_id,
             "rooms": rooms,
         }
+
+    runtime = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    runtime_safe: dict[str, Any] | None = None
+    if isinstance(runtime, dict):
+        runtime_safe = {
+            key: (
+                asdict(value)
+                if hasattr(value, "__dataclass_fields__")
+                else value
+            )
+            for key, value in runtime.items()
+            if key != "config"
+        }
+        if config is not None:
+            runtime_safe["room_count"] = len(config.rooms)
 
     return {
         "entry": {
             "title": entry.title,
             "data": dict(entry.data),
         },
-        "runtime": hass.data.get(DOMAIN, {}).get(entry.entry_id),
+        "runtime": runtime_safe,
         "blueprint": blueprint,
     }

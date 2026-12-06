@@ -1,14 +1,15 @@
 {
   "domain": "abstract_thermostats",
   "name": "Abstract Thermostats",
-  "after_dependencies": ["automation", "climate"],
+  "after_dependencies": ["automation", "blueprint", "climate"],
   "codeowners": ["@howels"],
   "config_flow": true,
   "dependencies": ["automation"],
   "documentation": "https://github.com/howels/ha-abstract-thermostats",
-  "integration_type": "helper",
+  "integration_type": "hub",
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/howels/ha-abstract-thermostats/issues",
+  "loggers": ["custom_components.abstract_thermostats"],
   "requirements": [],
-  "version": "0.1.2"
+  "version": "0.1.3"
 }
