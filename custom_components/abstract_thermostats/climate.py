@@ -113,7 +113,7 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
     _attr_translation_key = "room"
     _attr_precision = PRECISION_HALVES
     _attr_target_temperature_step = TEMP_STEP
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_min_temp = MIN_TEMP
     _attr_max_temp = MAX_TEMP
     _attr_hvac_modes = SUPPORTED_HVAC_MODES
@@ -138,8 +138,8 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         self._device_unique = f"{entry.entry_id}_{room.area_id}"
         self._attr_unique_id = self._device_unique
         self._attr_hvac_mode = HVACMode.OFF
-        self._attr_target_temperature = DEFAULT_TARGET_TEMP
-        self._attr_current_temperature = None
+        self._attr_native_target_temperature = DEFAULT_TARGET_TEMP
+        self._attr_native_current_temperature = None
         self._attr_hvac_action = HVACAction.OFF
         self._control_path = PATH_OFF
         self._last_actions: list[SetpointAction] = []
@@ -154,9 +154,11 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         )
 
         area_name = async_room_display_name(hass, room)
+        # Device carries the area and display name; entity name is inherited
+        # (has_entity_name with no own name), which HA 2026.12 requires.
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, self._device_unique)},
-            name=f"{area_name} thermostat",
+            name=area_name,
             manufacturer="howels",
             model="Abstract room thermostat",
             suggested_area=area_name,
@@ -191,17 +193,12 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         self._restore_last_state(await self.async_get_last_state())
 
         try:
-            ent_reg = er.async_get(self.hass)
-            if ent_reg.async_get(self.entity_id):
-                ent_reg.async_update_entity(
-                    self.entity_id, area_id=self._room.area_id
-                )
-
+            self._place_device_in_area()
             self._link_via_thermostat_device()
 
             stored = self._read_stored_target()
             if stored is not None:
-                self._attr_target_temperature = stored
+                self._attr_native_target_temperature = stored
 
             self._refresh_from_members()
             self._retarget_listeners()
@@ -246,9 +243,27 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         if raw_target is None:
             return
         try:
-            self._attr_target_temperature = float(raw_target)
+            self._attr_native_target_temperature = float(raw_target)
         except (TypeError, ValueError):
             return
+
+    def _own_device(self):
+        """Return this room's device registry entry, if present."""
+        dev_reg = dr.async_get(self.hass)
+        getter = getattr(dev_reg, "async_get_device_by_identifier", None)
+        identifier = (DOMAIN, self._device_unique)
+        if callable(getter):
+            return getter(identifier, self._entry.entry_id)
+        return dev_reg.async_get_device(identifiers={identifier})
+
+    def _place_device_in_area(self) -> None:
+        """Put the room device in its area. Entities with no name cannot own an area."""
+        device = self._own_device()
+        if device is None or device.area_id == self._room.area_id:
+            return
+        dr.async_get(self.hass).async_update_device(
+            device.id, area_id=self._room.area_id
+        )
 
     def _link_via_thermostat_device(self) -> None:
         """Attach this room device under the ESPHome thermostat when known."""
@@ -258,7 +273,7 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         dev_reg = dr.async_get(self.hass)
         if dev_reg.async_get(parent_id) is None:
             return
-        device = dev_reg.async_get_device(identifiers={(DOMAIN, self._device_unique)})
+        device = self._own_device()
         if device is None or device.via_device_id == parent_id:
             return
         dev_reg.async_update_device(device.id, via_device_id=parent_id)
@@ -312,11 +327,11 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
 
     async def _async_persist_target(self) -> None:
         entity_id = self._targets_entity_id()
-        if not entity_id or self._attr_target_temperature is None:
+        if not entity_id or self._attr_native_target_temperature is None:
             return
         state = self.hass.states.get(entity_id)
         current = parse_room_targets(state.state if state else None)
-        current[self._room.area_id] = float(self._attr_target_temperature)
+        current[self._room.area_id] = float(self._attr_native_target_temperature)
         value = format_room_targets(
             current, [room.area_id for room in self._config.rooms]
         )
@@ -340,7 +355,7 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
 
     def _refresh_from_members(self) -> None:
         self._members = discover_room_members(self.hass, self._room, self._config)
-        self._attr_current_temperature = self._members.room_temp
+        self._attr_native_current_temperature = self._members.room_temp
         if self._attr_hvac_mode == HVACMode.OFF:
             self._attr_hvac_action = HVACAction.OFF
             self._control_path = PATH_OFF
@@ -355,7 +370,7 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
             for action in result.actions
             if action.entity_id is not None or action.role == ROLE_ROOM
         ]
-        self._attr_current_temperature = result.members.room_temp
+        self._attr_native_current_temperature = result.members.room_temp
         if self._attr_hvac_mode == HVACMode.OFF:
             self._attr_hvac_action = HVACAction.OFF
         else:
@@ -375,7 +390,7 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         if self._applying:
             return
         if (stored := self._read_stored_target()) is not None:
-            self._attr_target_temperature = stored
+            self._attr_native_target_temperature = stored
         self._refresh_from_members()
         self._retarget_listeners()
         self.async_write_ha_state()
@@ -391,7 +406,7 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
     async def _async_apply_if_active(self) -> None:
         if (
             self._attr_hvac_mode != HVACMode.OFF
-            and self._attr_target_temperature is not None
+            and self._attr_native_target_temperature is not None
         ):
             await self._async_apply()
 
@@ -408,7 +423,7 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         self._refresh_from_members()
         if (
             self._attr_hvac_mode != HVACMode.OFF
-            and self._attr_target_temperature is not None
+            and self._attr_native_target_temperature is not None
         ):
             await self._async_apply()
             return
@@ -423,13 +438,13 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
             temperature = float(data.get("temperature"))
         except (TypeError, ValueError):
             return
-        self._attr_target_temperature = temperature
+        self._attr_native_target_temperature = temperature
         if self._attr_hvac_mode == HVACMode.OFF:
             self._attr_hvac_mode = HVACMode.HEAT_COOL
         await self._async_apply()
 
     async def _async_apply(self) -> None:
-        if self._attr_target_temperature is None:
+        if self._attr_native_target_temperature is None:
             return
         if not self._core_ready_for_control():
             # Keep mode and target; drive actuators once Core is running.
@@ -443,7 +458,7 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
                 self._room,
                 self._config,
                 mode=self._attr_hvac_mode or HVACMode.OFF,
-                requested=float(self._attr_target_temperature),
+                requested=float(self._attr_native_target_temperature),
             )
             self._apply_result(result)
             self.async_write_ha_state()
@@ -465,7 +480,7 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         """Set the room target temperature."""
         if (temperature := kwargs.get(ATTR_TEMPERATURE)) is None:
             return
-        self._attr_target_temperature = float(temperature)
+        self._attr_native_target_temperature = float(temperature)
         if (mode := kwargs.get(ATTR_HVAC_MODE)) is not None:
             try:
                 self._attr_hvac_mode = HVACMode(mode)

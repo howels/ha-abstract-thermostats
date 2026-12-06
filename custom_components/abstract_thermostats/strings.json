@@ -32,7 +32,6 @@
   "entity": {
     "climate": {
       "room": {
-        "name": null,
         "state_attributes": {
           "temperature_sensor_entity_ids": {
             "name": "Temperature sensors"

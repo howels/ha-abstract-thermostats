@@ -24,6 +24,7 @@ from homeassistant.helpers import (
 
 from .blueprint import RoomConfig, ThermostatBlueprintConfig
 from .const import (
+    DOMAIN,
     SENSOR_EXCLUDE_RE,
     SOURCE_AIR_CONDITIONING,
     SOURCE_NONE,
@@ -163,12 +164,17 @@ def discover_room_members(
         if entity_id not in excluded
     ]
 
+    ent_reg = er.async_get(hass)
     trvs: list[str] = []
     acs: list[str] = []
     for entity_id in in_room:
         if not entity_id.startswith(f"{CLIMATE_DOMAIN}."):
             continue
         if entity_id == config.central_climate:
+            continue
+        # Abstract room climates advertise cool mode; never treat them as AC/TRV.
+        registry_entry = ent_reg.async_get(entity_id)
+        if registry_entry is not None and registry_entry.platform == DOMAIN:
             continue
         if hass.states.get(entity_id) is None:
             continue

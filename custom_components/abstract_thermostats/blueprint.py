@@ -123,9 +123,10 @@ def async_get_automation_raw_config(
     """Return the blueprint instance config (path + inputs) for an automation.
 
     Home Assistant expands blueprints at load time. ``AutomationEntity.raw_config``
-    is the substituted automation and no longer contains ``use_blueprint``. The
-    instance that still has path and inputs is stored as ``_blueprint_inputs``
-    (the same object ``referenced_blueprint`` reads).
+    is the substituted automation and no longer contains ``use_blueprint``.
+
+    On Home Assistant 2026.12+ the instance that still has path and inputs is the
+    public ``raw_blueprint_inputs`` attribute. Older cores used ``_blueprint_inputs``.
     """
     component = _automation_component(hass)
     if component is None:
@@ -134,13 +135,20 @@ def async_get_automation_raw_config(
     if entity is None:
         return None
 
-    blueprint_inputs = getattr(entity, "_blueprint_inputs", None)
-    if isinstance(blueprint_inputs, dict):
-        return blueprint_inputs
+    for attr in ("raw_blueprint_inputs", "_blueprint_inputs"):
+        blueprint_inputs = getattr(entity, attr, None)
+        if isinstance(blueprint_inputs, dict) and (
+            CONF_USE_BLUEPRINT in blueprint_inputs or "use_blueprint" in blueprint_inputs
+        ):
+            return blueprint_inputs
 
-    # Non-blueprint automations, or an older HA shape: fall back to raw_config.
+    # Last resort: some cores kept use_blueprint on raw_config before expansion.
     raw = getattr(entity, "raw_config", None)
-    return raw if isinstance(raw, dict) else None
+    if isinstance(raw, dict) and (
+        CONF_USE_BLUEPRINT in raw or "use_blueprint" in raw
+    ):
+        return raw
+    return None
 
 
 def _parse_rooms_from_inputs(inputs: dict[str, Any]) -> list[RoomConfig]:
