@@ -58,6 +58,7 @@ from .const import (
     EVENT_THERMOSTAT_ROOM_SET,
     MAX_TEMP,
     MIN_TEMP,
+    PATH_IDLE,
     PATH_LABELS,
     PATH_OFF,
     ROLE_ROOM,
@@ -137,11 +138,12 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         self._room = room
         self._device_unique = f"{entry.entry_id}_{room.area_id}"
         self._attr_unique_id = self._device_unique
-        self._attr_hvac_mode = HVACMode.OFF
+        # Room climates start active. Off is an explicit user choice (and is restored).
+        self._attr_hvac_mode = HVACMode.HEAT_COOL
         self._attr_native_target_temperature = DEFAULT_TARGET_TEMP
         self._attr_native_current_temperature = None
-        self._attr_hvac_action = HVACAction.OFF
-        self._control_path = PATH_OFF
+        self._attr_hvac_action = HVACAction.IDLE
+        self._control_path = PATH_IDLE
         self._last_actions: list[SetpointAction] = []
         # Empty until async_added_to_hass — avoids registry walks during platform add.
         self._members = RoomMembers(
@@ -238,7 +240,7 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         try:
             self._attr_hvac_mode = HVACMode(last.state)
         except ValueError:
-            self._attr_hvac_mode = HVACMode.OFF
+            self._attr_hvac_mode = HVACMode.HEAT_COOL
         raw_target = last.attributes.get(ATTR_TEMPERATURE)
         if raw_target is None:
             return
