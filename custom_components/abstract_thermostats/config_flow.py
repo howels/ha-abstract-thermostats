@@ -17,6 +17,7 @@ from homeassistant.helpers import selector
 
 from .blueprint import async_read_blueprint_config
 from .const import AUTOMATION_DOMAIN, CONF_AUTOMATION_ENTITY_ID, DOMAIN
+from .populate import async_populate_room_selectors
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -87,6 +88,11 @@ class AbstractThermostatsOptionsFlow(OptionsFlowWithReload):
     ) -> ConfigFlowResult:
         """Offer a reload after blueprint room or policy changes."""
         if user_input is not None:
+            automation_entity_id = self.config_entry.data.get(CONF_AUTOMATION_ENTITY_ID)
+            if automation_entity_id:
+                await async_populate_room_selectors(
+                    self.hass, automation_entity_id
+                )
             return self.async_create_entry(title="", data={})
 
         return self.async_show_form(

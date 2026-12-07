@@ -165,22 +165,31 @@ def discover_room_members(
     ]
 
     ent_reg = er.async_get(hass)
-    trvs: list[str] = []
-    acs: list[str] = []
-    for entity_id in in_room:
+
+    def _usable_climate(entity_id: str) -> bool:
         if not entity_id.startswith(f"{CLIMATE_DOMAIN}."):
-            continue
+            return False
         if entity_id == config.central_climate:
-            continue
+            return False
         # Abstract room climates advertise cool mode; never treat them as AC/TRV.
         registry_entry = ent_reg.async_get(entity_id)
         if registry_entry is not None and registry_entry.platform == DOMAIN:
-            continue
-        if hass.states.get(entity_id) is None:
+            return False
+        return hass.states.get(entity_id) is not None
+
+    pinned_trvs = [entity_id for entity_id in room.trvs if _usable_climate(entity_id)]
+    pinned_acs = [entity_id for entity_id in room.acs if _usable_climate(entity_id)]
+    pinned = set(pinned_trvs) | set(pinned_acs)
+
+    trvs: list[str] = list(pinned_trvs)
+    acs: list[str] = list(pinned_acs)
+    for entity_id in in_room:
+        if entity_id in pinned or not _usable_climate(entity_id):
             continue
         if is_ac(hass, entity_id):
-            acs.append(entity_id)
-        else:
+            if not pinned_acs:
+                acs.append(entity_id)
+        elif not pinned_trvs:
             trvs.append(entity_id)
 
     sensor_values: list[float] = []

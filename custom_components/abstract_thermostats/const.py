@@ -10,6 +10,7 @@ DOMAIN: Final = "abstract_thermostats"
 PLATFORMS: Final = [Platform.CLIMATE]
 
 CONF_AUTOMATION_ENTITY_ID: Final = "automation_entity_id"
+SERVICE_POPULATE_ROOM_SELECTORS: Final = "populate_room_selectors"
 
 BLUEPRINT_PATH_SUFFIX: Final = "thermostat_rooms.yaml"
 AUTOMATION_DOMAIN: Final = "automation"

@@ -13,13 +13,21 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.typing import ConfigType
 
 from .blueprint import async_read_blueprint_config
 from .const import CONF_AUTOMATION_ENTITY_ID, DOMAIN, PLATFORMS
+from .populate import async_populate_room_selectors, async_register_services
 
 _LOGGER = logging.getLogger(__name__)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, _config: ConfigType) -> bool:
+    """Register services used by the thermostat_rooms blueprint."""
+    await async_register_services(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -28,8 +36,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     Platforms are not forwarded until the automation config is available, so registry
     rows from a previous run remain while the entry is not ready.
     """
+    await async_register_services(hass)
+
     automation_entity_id = entry.data[CONF_AUTOMATION_ENTITY_ID]
     try:
+        # Persist empty TRV/AC selectors before climates are created so room
+        # devices start with the pinned membership the UI will show.
+        await async_populate_room_selectors(hass, automation_entity_id)
         config = async_read_blueprint_config(hass, automation_entity_id)
     except Exception as err:
         _LOGGER.exception(

@@ -15,6 +15,10 @@ Modes match the rotary thermostat menu: **Off**, **Heat**, **Cool**, **Heat/Cool
 
 Policy (central heating limits, AC assist, offsets, runaway guard) is read from the selected blueprint automation. Room membership follows the blueprint rules: climate entities with a cool mode are AC; other climate entities in the area are radiator valves; the configured central heating entity is excluded.
 
+Empty **Radiator valves** / **Air conditioning** selectors on that automation are filled from the area and saved into `automations.yaml` (service `abstract_thermostats.populate_room_selectors`, also run on setup and on Reload rooms). Non-empty lists are left alone as manual overrides. Clear a list and save, then reload rooms or wait for the automation run, to re-discover.
+
+HVAC mode (Off / Heat / Cool / Heat/Cool) mirrors the central heating climate that the ESPHome dial writes. Changing mode on a room climate writes the same mode back to that central entity so the dial stays aligned.
+
 ## Attributes
 
 Each room climate exposes linked entities and the last control decision:

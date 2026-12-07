@@ -25,7 +25,19 @@
     "step": {
       "init": {
         "title": "Reload rooms",
-        "description": "Submit to reload climate devices from {automation}."
+        "description": "Submit to populate empty radiator/AC selectors and reload climate devices from {automation}."
+      }
+    }
+  },
+  "services": {
+    "populate_room_selectors": {
+      "name": "Populate room selectors",
+      "description": "Fill empty Radiator valves and Air conditioning selectors on a Thermostat rooms controller automation from each room area, save them, and reload the automation shortly afterwards.",
+      "fields": {
+        "automation_entity_id": {
+          "name": "Automation",
+          "description": "Thermostat rooms controller automation to update. Defaults to the bound automation when omitted."
+        }
       }
     }
   },

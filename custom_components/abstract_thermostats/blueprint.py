@@ -37,6 +37,9 @@ class RoomConfig:
     temp_sensor: str | None
     heat_max_offset: float
     cool_max_offset: float
+    # Empty tuples mean auto-discover from the area (blueprint default).
+    trvs: tuple[str, ...] = ()
+    acs: tuple[str, ...] = ()
 
     @property
     def name(self) -> str:
@@ -86,6 +89,22 @@ def _as_str(value: Any, default: str = "") -> str:
         return default
     text = str(value).strip()
     return text if text else default
+
+
+def _as_entity_ids(value: Any) -> tuple[str, ...]:
+    """Normalise a blueprint entity or entity-list input to entity ids."""
+    if value is None or value == "":
+        return ()
+    if isinstance(value, str):
+        text = value.strip()
+        return (text,) if text else ()
+    if isinstance(value, (list, tuple, set)):
+        return tuple(
+            text
+            for item in value
+            if (text := _as_str(item))
+        )
+    return ()
 
 
 def is_thermostat_rooms_blueprint(path: str | None) -> bool:
@@ -173,6 +192,8 @@ def _parse_rooms_from_inputs(inputs: dict[str, Any]) -> list[RoomConfig]:
                     inputs.get(f"room_{index}_cool_max_offset"),
                     DEFAULT_COOL_MAX_OFFSET,
                 ),
+                trvs=_as_entity_ids(inputs.get(f"room_{index}_trvs")),
+                acs=_as_entity_ids(inputs.get(f"room_{index}_acs")),
             )
         )
 

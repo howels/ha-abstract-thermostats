@@ -1,0 +1,17 @@
+populate_room_selectors:
+  name: Populate room selectors
+  description: >-
+    Fill empty Radiator valves and Air conditioning selectors on the bound
+    Thermostat rooms controller automation from each room's area membership.
+    Non-empty selectors are left alone as manual overrides. Changes are saved
+    to automations.yaml and the automation is reloaded shortly afterwards.
+  fields:
+    automation_entity_id:
+      name: Automation
+      description: >-
+        Thermostat rooms controller automation to update. Defaults to the
+        automation bound to this integration when omitted.
+      required: false
+      selector:
+        entity:
+          domain: automation
