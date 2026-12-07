@@ -19,9 +19,26 @@ Empty **Radiator valves** / **Air conditioning** selectors on that automation ar
 
 HVAC mode (Off / Heat / Cool / Heat/Cool) mirrors the central heating climate that the ESPHome dial writes. Changing mode on a room climate writes the same mode back to that central entity so the dial stays aligned.
 
+## Device sensors
+
+Each room device also exposes diagnostic sensors so the device page shows the same detail as the blueprint and ESPHome UI:
+
+| Sensor | Meaning |
+|---|---|
+| Room temperature | Resolved room temperature used for control |
+| Temperature sensors | Median of configured/area temperature sensors, with per-entity readings |
+| Radiator valve temperature / setpoint | Median TRV current temperature and active setpoints, with per-entity maps |
+| Air conditioning temperature / setpoint | Median AC current temperature and active setpoints, with per-entity maps |
+| Central heating setpoint | Shared central climate setpoint and mode |
+| Requested target | Room target stored on the ESPHome thermostat |
+| Heating / cooling max offset | Blueprint offset limits for that room |
+| Room icon | Blueprint icon key (and matching Material icon) |
+| Temperature source | Which class produced the room temperature |
+| Action | Aggregated heating / cooling / idle / off across room units |
+
 ## Attributes
 
-Each room climate exposes linked entities and the last control decision:
+Each room climate still exposes linked entities and the last control decision:
 
 | Attribute | Meaning |
 |---|---|

@@ -4,6 +4,47 @@
       "room": {
         "default": "mdi:home-thermometer"
       }
+    },
+    "sensor": {
+      "room_temperature": {
+        "default": "mdi:home-thermometer"
+      },
+      "temperature_sensors": {
+        "default": "mdi:thermometer"
+      },
+      "radiator_valve_temperature": {
+        "default": "mdi:radiator"
+      },
+      "radiator_valve_setpoint": {
+        "default": "mdi:thermostat"
+      },
+      "air_conditioning_temperature": {
+        "default": "mdi:air-conditioner"
+      },
+      "air_conditioning_setpoint": {
+        "default": "mdi:thermostat-box"
+      },
+      "central_heating_setpoint": {
+        "default": "mdi:water-boiler"
+      },
+      "requested_target": {
+        "default": "mdi:target"
+      },
+      "heat_max_offset": {
+        "default": "mdi:thermometer-chevron-up"
+      },
+      "cool_max_offset": {
+        "default": "mdi:thermometer-chevron-down"
+      },
+      "room_icon": {
+        "default": "mdi:alphabetical-variant"
+      },
+      "temperature_source": {
+        "default": "mdi:thermometer-lines"
+      },
+      "hvac_action": {
+        "default": "mdi:heat-wave"
+      }
     }
   }
 }

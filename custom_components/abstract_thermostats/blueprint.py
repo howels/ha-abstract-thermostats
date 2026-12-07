@@ -84,14 +84,15 @@ def _as_bool(value: Any, default: bool = False) -> bool:
     return bool(value)
 
 
-def _as_str(value: Any, default: str = "") -> str:
+def as_str(value: Any, default: str = "") -> str:
+    """Normalise a blueprint scalar to a stripped string."""
     if value is None:
         return default
     text = str(value).strip()
     return text if text else default
 
 
-def _as_entity_ids(value: Any) -> tuple[str, ...]:
+def as_entity_ids(value: Any) -> tuple[str, ...]:
     """Normalise a blueprint entity or entity-list input to entity ids."""
     if value is None or value == "":
         return ()
@@ -102,7 +103,7 @@ def _as_entity_ids(value: Any) -> tuple[str, ...]:
         return tuple(
             text
             for item in value
-            if (text := _as_str(item))
+            if (text := as_str(item))
         )
     return ()
 
@@ -175,14 +176,14 @@ def _parse_rooms_from_inputs(inputs: dict[str, Any]) -> list[RoomConfig]:
     rooms: list[RoomConfig] = []
 
     for index in range(1, 7):
-        area = _as_str(inputs.get(f"room_{index}_area"))
+        area = as_str(inputs.get(f"room_{index}_area"))
         if not area:
             continue
-        sensor = _as_str(inputs.get(f"room_{index}_temp_sensor")) or None
+        sensor = as_str(inputs.get(f"room_{index}_temp_sensor")) or None
         rooms.append(
             RoomConfig(
                 area_id=area,
-                icon=_as_str(inputs.get(f"room_{index}_icon")),
+                icon=as_str(inputs.get(f"room_{index}_icon")),
                 temp_sensor=sensor,
                 heat_max_offset=_as_float(
                     inputs.get(f"room_{index}_heat_max_offset"),
@@ -192,8 +193,8 @@ def _parse_rooms_from_inputs(inputs: dict[str, Any]) -> list[RoomConfig]:
                     inputs.get(f"room_{index}_cool_max_offset"),
                     DEFAULT_COOL_MAX_OFFSET,
                 ),
-                trvs=_as_entity_ids(inputs.get(f"room_{index}_trvs")),
-                acs=_as_entity_ids(inputs.get(f"room_{index}_acs")),
+                trvs=as_entity_ids(inputs.get(f"room_{index}_trvs")),
+                acs=as_entity_ids(inputs.get(f"room_{index}_acs")),
             )
         )
 
@@ -207,7 +208,7 @@ def _parse_rooms_from_inputs(inputs: dict[str, Any]) -> list[RoomConfig]:
         return []
 
     for area in legacy:
-        area_id = _as_str(area)
+        area_id = as_str(area)
         if not area_id:
             continue
         rooms.append(
@@ -242,7 +243,7 @@ def async_read_blueprint_config(
         )
         return None
 
-    path = _as_str(use_blueprint.get("path"))
+    path = as_str(use_blueprint.get("path"))
     if not is_thermostat_rooms_blueprint(path):
         _LOGGER.warning(
             "Automation %s does not use a thermostat_rooms blueprint (%s)",
@@ -266,17 +267,17 @@ def async_read_blueprint_config(
         automation_entity_id=automation_entity_id,
         blueprint_path=path,
         rooms=tuple(rooms),
-        central_climate=_as_str(
+        central_climate=as_str(
             inputs.get("central_climate"), DEFAULT_CENTRAL_CLIMATE
         )
         or DEFAULT_CENTRAL_CLIMATE,
-        exclude_label=_as_str(inputs.get("exclude_label")),
+        exclude_label=as_str(inputs.get("exclude_label")),
         limit_trvs_to_central=_as_bool(inputs.get("limit_trvs_to_central"), True),
         raise_central=_as_bool(inputs.get("raise_central"), False),
         raise_central_max=_as_float(
             inputs.get("raise_central_max"), DEFAULT_RAISE_CENTRAL_MAX
         ),
-        ac_policy=_as_str(inputs.get("ac_policy"), DEFAULT_AC_POLICY)
+        ac_policy=as_str(inputs.get("ac_policy"), DEFAULT_AC_POLICY)
         or DEFAULT_AC_POLICY,
         ac_assist=_as_bool(inputs.get("ac_assist"), False),
         ac_assist_gap=_as_float(inputs.get("ac_assist_gap"), DEFAULT_AC_ASSIST_GAP),
@@ -284,7 +285,7 @@ def async_read_blueprint_config(
         runaway_guard_tolerance=_as_float(
             inputs.get("runaway_guard_tolerance"), DEFAULT_RUNAWAY_TOLERANCE
         ),
-        thermostat_device_id=_as_str(inputs.get("thermostat_device")) or None,
+        thermostat_device_id=as_str(inputs.get("thermostat_device")) or None,
     )
 
 

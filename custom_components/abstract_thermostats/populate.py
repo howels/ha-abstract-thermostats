@@ -20,8 +20,8 @@ from .blueprint import (
     CONF_USE_BLUEPRINT,
     RoomConfig,
     ThermostatBlueprintConfig,
-    _as_entity_ids,
-    _as_str,
+    as_entity_ids,
+    as_str,
     async_get_automation_raw_config,
     async_read_blueprint_config,
 )
@@ -207,20 +207,20 @@ async def async_populate_room_selectors(
         filled_rooms: list[dict[str, Any]] = []
 
         for index in range(1, 7):
-            area = _as_str(inputs.get(f"room_{index}_area"))
+            area = as_str(inputs.get(f"room_{index}_area"))
             if not area:
                 continue
             room = next((item for item in config.rooms if item.area_id == area), None)
             if room is None:
                 room = RoomConfig(
                     area_id=area,
-                    icon=_as_str(inputs.get(f"room_{index}_icon")),
-                    temp_sensor=_as_str(inputs.get(f"room_{index}_temp_sensor"))
+                    icon=as_str(inputs.get(f"room_{index}_icon")),
+                    temp_sensor=as_str(inputs.get(f"room_{index}_temp_sensor"))
                     or None,
                     heat_max_offset=0.0,
                     cool_max_offset=0.0,
-                    trvs=_as_entity_ids(inputs.get(f"room_{index}_trvs")),
-                    acs=_as_entity_ids(inputs.get(f"room_{index}_acs")),
+                    trvs=as_entity_ids(inputs.get(f"room_{index}_trvs")),
+                    acs=as_entity_ids(inputs.get(f"room_{index}_acs")),
                 )
 
             fill_trvs = _is_empty_entity_list(inputs.get(f"room_{index}_trvs"))
@@ -257,11 +257,13 @@ async def async_populate_room_selectors(
 
         refreshed = async_read_blueprint_config(hass, automation_entity_id)
         if refreshed is not None:
-            for entry_data in domain_data.values():
+            for key, entry_data in domain_data.items():
+                if key in (_DATA_LOCK, _DATA_PENDING_RELOAD):
+                    continue
                 if (
                     isinstance(entry_data, dict)
                     and entry_data.get("config") is not None
-                    and getattr(entry_data["config"], "automation_entity_id", None)
+                    and entry_data["config"].automation_entity_id
                     == automation_entity_id
                 ):
                     entry_data["config"] = refreshed

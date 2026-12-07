@@ -7,7 +7,7 @@ from typing import Final
 from homeassistant.const import Platform
 
 DOMAIN: Final = "abstract_thermostats"
-PLATFORMS: Final = [Platform.CLIMATE]
+PLATFORMS: Final = [Platform.CLIMATE, Platform.SENSOR]
 
 CONF_AUTOMATION_ENTITY_ID: Final = "automation_entity_id"
 SERVICE_POPULATE_ROOM_SELECTORS: Final = "populate_room_selectors"
@@ -28,6 +28,31 @@ ATTR_SETPOINT_ACTIONS: Final = "setpoint_actions"
 ATTR_HEAT_MAX_OFFSET: Final = "heat_max_offset"
 ATTR_COOL_MAX_OFFSET: Final = "cool_max_offset"
 ATTR_AUTOMATION_ENTITY_ID: Final = "automation_entity_id"
+ATTR_ENTITY_IDS: Final = "entity_ids"
+ATTR_READINGS: Final = "readings"
+ATTR_SETPOINTS: Final = "setpoints"
+ATTR_HVAC_MODES_BY_ENTITY: Final = "hvac_modes"
+ATTR_HVAC_ACTIONS_BY_ENTITY: Final = "hvac_actions"
+ATTR_ROOM_ICON: Final = "room_icon"
+
+# Material icons for blueprint room icon keys (match ESPHome thermostat glyphs).
+ROOM_ICON_MDI: Final = {
+    "": "mdi:alphabetical-variant",
+    "bed": "mdi:bed",
+    "sofa": "mdi:sofa",
+    "stove": "mdi:stove",
+    "silverware": "mdi:silverware-fork-knife",
+    "desk": "mdi:desk",
+    "shower": "mdi:shower",
+    "table_chair": "mdi:table-chair",
+    "home": "mdi:home",
+    "stairs": "mdi:stairs",
+    "washing": "mdi:washing-machine",
+    "garage": "mdi:garage",
+    "baby": "mdi:baby-carriage",
+    "radiator": "mdi:radiator",
+    "thermometer": "mdi:thermometer",
+}
 
 DEFAULT_HEAT_MAX_OFFSET: Final = 3.0
 DEFAULT_COOL_MAX_OFFSET: Final = 3.0

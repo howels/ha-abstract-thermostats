@@ -26,7 +26,7 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 from homeassistant.core import CoreState, Event, HomeAssistant, State, callback
-from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import (
@@ -52,6 +52,7 @@ from .const import (
     ATTR_COOL_MAX_OFFSET,
     ATTR_HEAT_MAX_OFFSET,
     ATTR_RADIATOR_VALVE_ENTITY_IDS,
+    ATTR_ROOM_ICON,
     ATTR_ROOM_TEMPERATURE_SOURCE,
     ATTR_SETPOINT_ACTIONS,
     ATTR_TEMPERATURE_SENSOR_ENTITY_IDS,
@@ -74,11 +75,11 @@ from .controller import (
     format_room_targets,
     parse_room_targets,
 )
+from .helpers import room_targets_entity_id, tracked_member_entity_ids
 from .members import (
     aggregate_hvac_action,
     discover_room_members,
     supports_mode,
-    unique_preserve_order,
 )
 from .models import ControlResult, RoomMembers, SetpointAction
 
@@ -192,6 +193,7 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
             ATTR_HEAT_MAX_OFFSET: self._room.heat_max_offset,
             ATTR_COOL_MAX_OFFSET: self._room.cool_max_offset,
             ATTR_AUTOMATION_ENTITY_ID: self._config.automation_entity_id,
+            ATTR_ROOM_ICON: self._room.icon or "",
         }
 
     async def async_added_to_hass(self) -> None:
@@ -306,24 +308,7 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
             )
 
     def _targets_entity_id(self) -> str | None:
-        device_id = self._config.thermostat_device_id
-        if not device_id:
-            return None
-        ent_reg = er.async_get(self.hass)
-        text_entries = [
-            entry
-            for entry in er.async_entries_for_device(ent_reg, device_id)
-            if entry.domain == TEXT_DOMAIN
-        ]
-        for entry in text_entries:
-            if entry.entity_id.endswith("_room_targets"):
-                return entry.entity_id
-            if entry.unique_id and str(entry.unique_id).endswith("room_targets"):
-                return entry.entity_id
-        for entry in text_entries:
-            if "room_targets" in entry.entity_id:
-                return entry.entity_id
-        return None
+        return room_targets_entity_id(self.hass, self._config.thermostat_device_id)
 
     def _read_stored_target(self) -> float | None:
         entity_id = self._targets_entity_id()
@@ -352,15 +337,12 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         )
 
     def _member_entity_ids(self) -> list[str]:
-        members = self._members
-        entities = list(members.trvs) + list(members.acs) + list(members.sensors)
-        if self._room.temp_sensor:
-            entities.append(self._room.temp_sensor)
-        if self._config.central_climate:
-            entities.append(self._config.central_climate)
-        if targets := self._targets_entity_id():
-            entities.append(targets)
-        return unique_preserve_order(entities)
+        return tracked_member_entity_ids(
+            self._room,
+            self._config,
+            self._members,
+            targets_entity_id=self._targets_entity_id(),
+        )
 
     def _refresh_from_members(self) -> None:
         self._members = discover_room_members(self.hass, self._room, self._config)

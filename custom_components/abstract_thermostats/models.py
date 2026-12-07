@@ -35,6 +35,42 @@ class RoomMembers:
 
 
 @dataclass(slots=True)
+class ClimateUnitReading:
+    """Current temperature and setpoint for one climate member."""
+
+    entity_id: str
+    current_temperature: float | None = None
+    setpoint: float | None = None
+    hvac_mode: str | None = None
+    hvac_action: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        """Serialize for sensor attributes."""
+        return {key: value for key, value in asdict(self).items() if value is not None}
+
+
+@dataclass(slots=True)
+class RoomDetail:
+    """Aggregated room readings for climate companions and diagnostics."""
+
+    members: RoomMembers
+    sensor_temperature: float | None
+    sensor_readings: dict[str, float]
+    trv_temperature: float | None
+    trv_setpoint: float | None
+    trv_units: list[ClimateUnitReading]
+    ac_temperature: float | None
+    ac_setpoint: float | None
+    ac_units: list[ClimateUnitReading]
+    central_setpoint: float | None
+    central_mode: str | None
+    room_icon: str
+    heat_max_offset: float
+    cool_max_offset: float
+    hvac_action: str
+
+
+@dataclass(slots=True)
 class ControlResult:
     """Outcome of one control pass, including causal trace."""
 

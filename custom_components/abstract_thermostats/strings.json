@@ -77,8 +77,52 @@
           },
           "area_id": {
             "name": "Area"
+          },
+          "room_icon": {
+            "name": "Room icon"
           }
         }
+      }
+    },
+    "sensor": {
+      "room_temperature": {
+        "name": "Room temperature"
+      },
+      "temperature_sensors": {
+        "name": "Temperature sensors"
+      },
+      "radiator_valve_temperature": {
+        "name": "Radiator valve temperature"
+      },
+      "radiator_valve_setpoint": {
+        "name": "Radiator valve setpoint"
+      },
+      "air_conditioning_temperature": {
+        "name": "Air conditioning temperature"
+      },
+      "air_conditioning_setpoint": {
+        "name": "Air conditioning setpoint"
+      },
+      "central_heating_setpoint": {
+        "name": "Central heating setpoint"
+      },
+      "requested_target": {
+        "name": "Requested target"
+      },
+      "heat_max_offset": {
+        "name": "Heating max offset"
+      },
+      "cool_max_offset": {
+        "name": "Cooling max offset"
+      },
+      "room_icon": {
+        "name": "Room icon"
+      },
+      "temperature_source": {
+        "name": "Temperature source"
+      },
+      "hvac_action": {
+        "name": "Action"
       }
     }
   }
