@@ -31,7 +31,7 @@ Invalid service writes raise `ServiceValidationError` with field paths. Storage 
 
 ### Schedule card
 
-The integration serves and auto-loads `/abstract_thermostats/schedule-card.js` (no manual Lovelace resource). After updating, hard-refresh the browser once. Add a card:
+Released builds auto-load `/abstract_thermostats/schedule-card.js` via the frontend. After updating the integration, restart Home Assistant once, hard-refresh the browser, then add:
 
 ```yaml
 type: custom:abstract-thermostats-schedule-card
@@ -39,7 +39,23 @@ title: Room schedules
 # entity: climate.living_room   # optional default room
 ```
 
-The card lists abstract room climates, creates and renames schedules, edits the 24-hour entry bar, and activates one schedule or returns the room to manual control. The ESPHome dial continues to show the effective target via `set_rooms`; it does not edit schedule JSON.
+**Local test without an integration restart.** Copy the card into Home Assistant `config/www` (served as `/local/…`), add a Lovelace resource, and hard-refresh the browser after each edit:
+
+```bash
+# from the repo root; set HA_HOST / HA_CONFIG_DIR if needed
+./scripts/push-schedule-card.sh
+```
+
+Then in **Settings → Dashboards → Resources** add:
+
+| Field | Value |
+|---|---|
+| URL | `/local/abstract-thermostats-schedule-card.js?v=1` |
+| Type | JavaScript module |
+
+Bump `?v=` when the browser caches an old file. Remove that resource once a released build auto-loads the card.
+
+The card lists abstract room climates, creates and renames schedules, edits entries on a 24-hour setpoint graph (heat / cool / heat-cool / off), and can disable or delete a schedule. The ESPHome dial continues to show the effective target via `set_rooms`; it does not edit schedule JSON.
 
 ## Device sensors
 

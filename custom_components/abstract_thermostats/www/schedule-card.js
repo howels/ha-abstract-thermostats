@@ -290,40 +290,167 @@
         .replace(/>/g, "&gt;");
     }
 
-    _renderBar(entries) {
+    _modeColor(mode) {
+      if (mode === "cool") return "#2a6f97";
+      if (mode === "heat_cool") return "#2e7d32";
+      if (mode === "off") return "#8a8a8a";
+      return "#c45c26";
+    }
+
+    _daySegments(entries) {
       const sorted = sortEntries(entries || []);
-      if (!sorted.length) {
-        return `<div class="bar empty">No entries</div>`;
-      }
-      const slots = [];
-      for (let i = 0; i < sorted.length; i++) {
-        const start = minutes(sorted[i].time);
-        const end = i + 1 < sorted.length ? minutes(sorted[i + 1].time) : 24 * 60;
-        const width = Math.max(end - start, 1);
-        const mode = sorted[i].mode || "heat";
-        const label =
-          mode === "off"
-            ? "Off"
-            : `${mode.replace("_", "/")} ${sorted[i].setpoint ?? ""}°`;
-        const t = padTime(sorted[i].time) || "--:--";
-        slots.push(
-          `<div class="slot mode-${this._escape(mode)}" style="flex:${width}" title="${this._escape(
-            `${t} · ${label}`
-          )}"><span>${this._escape(t)}</span><small>${this._escape(label)}</small></div>`
-        );
-      }
+      if (!sorted.length) return [];
+      const segs = [];
       const first = minutes(sorted[0].time);
       if (first > 0) {
         const wrap = sorted[sorted.length - 1];
-        const mode = wrap.mode || "heat";
-        const label = mode === "off" ? "Off" : `${wrap.setpoint ?? ""}°`;
-        slots.unshift(
-          `<div class="slot mode-${this._escape(mode)} wrap" style="flex:${first}" title="${this._escape(
-            `From previous day · ${label}`
-          )}"><span>00:00</span><small>${this._escape(label)}</small></div>`
+        segs.push({
+          start: 0,
+          end: first,
+          mode: wrap.mode || "heat",
+          setpoint: wrap.mode === "off" ? null : Number(wrap.setpoint),
+          wrap: true,
+        });
+      }
+      for (let i = 0; i < sorted.length; i++) {
+        const start = minutes(sorted[i].time);
+        const end = i + 1 < sorted.length ? minutes(sorted[i + 1].time) : 24 * 60;
+        const mode = sorted[i].mode || "heat";
+        segs.push({
+          start,
+          end: Math.max(end, start + 1),
+          mode,
+          setpoint: mode === "off" ? null : Number(sorted[i].setpoint),
+          wrap: false,
+          time: padTime(sorted[i].time),
+        });
+      }
+      return segs;
+    }
+
+    _renderGraph(entries) {
+      const segs = this._daySegments(entries);
+      if (!segs.length) {
+        return `<div class="graph empty">No entries</div>`;
+      }
+
+      const temps = segs
+        .map((s) => s.setpoint)
+        .filter((v) => Number.isFinite(v));
+      let yMin = temps.length ? Math.min(...temps) : 16;
+      let yMax = temps.length ? Math.max(...temps) : 22;
+      if (yMax - yMin < 2) {
+        const mid = (yMin + yMax) / 2;
+        yMin = mid - 1;
+        yMax = mid + 1;
+      }
+      const pad = Math.max(0.5, (yMax - yMin) * 0.15);
+      yMin -= pad;
+      yMax += pad;
+      // Leave a band at the bottom for Off segments.
+      const offBand = (yMax - yMin) * 0.12;
+      const yOff = yMin;
+      yMin -= offBand;
+
+      const W = 560;
+      const H = 120;
+      const L = 36;
+      const R = 12;
+      const T = 10;
+      const B = 22;
+      const plotW = W - L - R;
+      const plotH = H - T - B;
+      const xAt = (mins) => L + (mins / (24 * 60)) * plotW;
+      const yAt = (temp) => T + ((yMax - temp) / (yMax - yMin)) * plotH;
+
+      const paths = [];
+      const markers = [];
+      segs.forEach((seg) => {
+        const color = this._modeColor(seg.mode);
+        const y =
+          seg.mode === "off" || !Number.isFinite(seg.setpoint)
+            ? yAt(yOff)
+            : yAt(seg.setpoint);
+        const x0 = xAt(seg.start);
+        const x1 = xAt(seg.end);
+        const label =
+          seg.mode === "off"
+            ? "Off"
+            : `${seg.mode.replace("_", "/")} ${seg.setpoint}°`;
+        const title = this._escape(
+          `${seg.wrap ? "From previous day" : seg.time || ""} · ${label}`
+        );
+        paths.push(
+          `<path d="M${x0.toFixed(1)} ${y.toFixed(1)} L${x1.toFixed(1)} ${y.toFixed(
+            1
+          )}" stroke="${color}" stroke-width="3" stroke-linecap="round" fill="none"><title>${title}</title></path>`
+        );
+        if (!seg.wrap) {
+          markers.push(
+            `<circle cx="${x0.toFixed(1)}" cy="${y.toFixed(
+              1
+            )}" r="4" fill="${color}" stroke="var(--card-background-color, #fff)" stroke-width="1.5"><title>${title}</title></circle>`
+          );
+        }
+      });
+
+      // Vertical joins where consecutive setpoints differ.
+      for (let i = 1; i < segs.length; i++) {
+        const a = segs[i - 1];
+        const b = segs[i];
+        const ya =
+          a.mode === "off" || !Number.isFinite(a.setpoint) ? yAt(yOff) : yAt(a.setpoint);
+        const yb =
+          b.mode === "off" || !Number.isFinite(b.setpoint) ? yAt(yOff) : yAt(b.setpoint);
+        if (Math.abs(ya - yb) < 0.5) continue;
+        const x = xAt(b.start);
+        paths.push(
+          `<path d="M${x.toFixed(1)} ${ya.toFixed(1)} L${x.toFixed(1)} ${yb.toFixed(
+            1
+          )}" stroke="${this._modeColor(b.mode)}" stroke-width="2" stroke-linecap="round" fill="none" opacity="0.7"/>`
         );
       }
-      return `<div class="bar">${slots.join("")}</div>`;
+
+      const yTicks = [];
+      const tickCount = 4;
+      for (let i = 0; i <= tickCount; i++) {
+        const temp = yMax - ((yMax - yMin) * i) / tickCount;
+        // Skip ticks that land in the Off band.
+        if (temp < yOff - 0.05) continue;
+        const y = yAt(temp);
+        yTicks.push(
+          `<line x1="${L}" y1="${y.toFixed(1)}" x2="${(L + plotW).toFixed(
+            1
+          )}" y2="${y.toFixed(1)}" stroke="var(--divider-color, #888)" stroke-opacity="0.35"/>` +
+            `<text x="${L - 4}" y="${(y + 3).toFixed(1)}" text-anchor="end" class="axis">${temp.toFixed(
+              1
+            )}°</text>`
+        );
+      }
+
+      const xLabels = [0, 6, 12, 18, 24]
+        .map((h) => {
+          const x = xAt(h * 60);
+          const label = `${String(h).padStart(2, "0")}:00`;
+          return `<text x="${x.toFixed(1)}" y="${H - 4}" text-anchor="middle" class="axis">${label}</text>`;
+        })
+        .join("");
+
+      return `
+        <div class="graph">
+          <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Schedule setpoint over 24 hours">
+            ${yTicks.join("")}
+            ${paths.join("")}
+            ${markers.join("")}
+            ${xLabels}
+          </svg>
+          <div class="legend">
+            <span class="lg heat">Heat</span>
+            <span class="lg cool">Cool</span>
+            <span class="lg heat_cool">Heat/Cool</span>
+            <span class="lg off">Off</span>
+          </div>
+        </div>`;
     }
 
     _render() {
@@ -377,7 +504,10 @@
                   .join("")}
               </select>
               <button id="add-schedule" type="button">Add</button>
-              <button id="manual" type="button" title="No active schedule">Manual</button>
+              <button id="delete" type="button" class="danger" ${
+                draft ? "" : "disabled"
+              } title="Delete selected schedule">Delete</button>
+              <button id="disable" type="button" title="Deactivate schedule for this room">Disable</button>
             </div>
             ${
               room.hold_until
@@ -394,7 +524,7 @@
               <input id="active" type="checkbox" ${draft.active ? "checked" : ""} />
               Active for this room
             </label>
-            ${this._renderBar(draft.entries || [])}
+            ${this._renderGraph(draft.entries || [])}
             <div class="entries">
               ${(draft.entries || [])
                 .map((e, i) => {
@@ -422,7 +552,6 @@
               <button id="save" type="button" class="primary" ${
                 this._dirty ? "" : "disabled"
               }>Save</button>
-              <button id="delete" type="button" class="danger">Delete schedule</button>
             </div>
             `
                 : `<p class="hint">No schedules yet. Add one to control this room through the day.</p>`
@@ -453,10 +582,10 @@
       this.querySelector("#add-schedule")?.addEventListener("click", () =>
         this._createSchedule()
       );
-      this.querySelector("#manual")?.addEventListener("click", () => this._setActive(""));
+      this.querySelector("#delete")?.addEventListener("click", () => this._deleteSchedule());
+      this.querySelector("#disable")?.addEventListener("click", () => this._setActive(""));
       this.querySelector("#add-entry")?.addEventListener("click", () => this._addEntry());
       this.querySelector("#save")?.addEventListener("click", () => this._saveDraft());
-      this.querySelector("#delete")?.addEventListener("click", () => this._deleteSchedule());
       this.querySelector("#name")?.addEventListener("change", (ev) => {
         this._mutateDraft((d) => {
           d.name = ev.target.value;
@@ -517,15 +646,27 @@
         .hint { opacity: 0.7; font-size: 0.9rem; }
         .error { color: var(--error-color, #b00020); font-size: 0.9rem; }
         .warn { color: var(--warning-color, #f57c00); font-size: 0.9rem; }
-        .bar { display: flex; height: 52px; border-radius: 8px; overflow: hidden; border: 1px solid var(--divider-color); margin: 12px 0; }
-        .bar.empty { align-items: center; justify-content: center; opacity: 0.6; }
-        .slot { display: flex; flex-direction: column; justify-content: center; padding: 4px 6px; min-width: 0; overflow: hidden; color: var(--text-primary-color, #fff); }
-        .slot span { font-size: 0.75rem; font-weight: 600; }
-        .slot small { font-size: 0.7rem; opacity: 0.9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .mode-heat { background: #c45c26; }
-        .mode-cool { background: #2a6f97; }
-        .mode-heat_cool { background: #6a4c93; }
-        .mode-off { background: #5c5c5c; }
+        .graph { margin: 12px 0 4px; }
+        .graph.empty {
+          display: flex; align-items: center; justify-content: center;
+          height: 72px; opacity: 0.6;
+          border: 1px solid var(--divider-color); border-radius: 8px;
+        }
+        .graph svg { width: 100%; height: auto; display: block; }
+        .graph .axis {
+          fill: var(--secondary-text-color, #888);
+          font-size: 10px;
+          font-family: var(--ha-font-family-body, sans-serif);
+        }
+        .legend { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 4px; font-size: 0.75rem; opacity: 0.85; }
+        .legend .lg::before {
+          content: ""; display: inline-block; width: 10px; height: 10px;
+          border-radius: 50%; margin-right: 4px; vertical-align: -1px;
+        }
+        .legend .heat::before { background: #c45c26; }
+        .legend .cool::before { background: #2a6f97; }
+        .legend .heat_cool::before { background: #2e7d32; }
+        .legend .off::before { background: #8a8a8a; }
         .entries { display: flex; flex-direction: column; gap: 8px; }
         .entry { display: grid; grid-template-columns: 7rem 8rem 5rem 2rem; gap: 8px; align-items: center; }
         button { cursor: pointer; }
