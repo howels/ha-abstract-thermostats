@@ -15,3 +15,113 @@ populate_room_selectors:
       selector:
         entity:
           domain: automation
+
+set_room_schedules:
+  name: Set room schedules
+  description: >-
+    Replace every schedule for one room. At most one schedule may be active.
+    An empty list clears schedules and returns the room to manual control.
+  fields:
+    area_id:
+      name: Area
+      description: Home Assistant area id of the room.
+      required: true
+      selector:
+        text:
+    schedules:
+      name: Schedules
+      description: List of schedule objects (id, name, active, entries).
+      required: true
+      selector:
+        object:
+    config_entry_id:
+      name: Config entry
+      required: false
+      selector:
+        text:
+    automation_entity_id:
+      name: Automation
+      required: false
+      selector:
+        entity:
+          domain: automation
+
+upsert_schedule:
+  name: Create or update schedule
+  description: Create or replace one named schedule for a room.
+  fields:
+    area_id:
+      name: Area
+      required: true
+      selector:
+        text:
+    schedule:
+      name: Schedule
+      required: true
+      selector:
+        object:
+    config_entry_id:
+      name: Config entry
+      required: false
+      selector:
+        text:
+    automation_entity_id:
+      name: Automation
+      required: false
+      selector:
+        entity:
+          domain: automation
+
+remove_schedule:
+  name: Remove schedule
+  description: Delete one schedule from a room by id.
+  fields:
+    area_id:
+      name: Area
+      required: true
+      selector:
+        text:
+    schedule_id:
+      name: Schedule id
+      required: true
+      selector:
+        text:
+    config_entry_id:
+      name: Config entry
+      required: false
+      selector:
+        text:
+    automation_entity_id:
+      name: Automation
+      required: false
+      selector:
+        entity:
+          domain: automation
+
+set_active_schedule:
+  name: Set active schedule
+  description: >-
+    Activate one schedule for a room, or clear the active schedule when
+    schedule_id is omitted or empty (manual control).
+  fields:
+    area_id:
+      name: Area
+      required: true
+      selector:
+        text:
+    schedule_id:
+      name: Schedule id
+      required: false
+      selector:
+        text:
+    config_entry_id:
+      name: Config entry
+      required: false
+      selector:
+        text:
+    automation_entity_id:
+      name: Automation
+      required: false
+      selector:
+        entity:
+          domain: automation

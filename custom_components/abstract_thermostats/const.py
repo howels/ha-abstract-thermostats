@@ -7,14 +7,49 @@ from typing import Final
 from homeassistant.const import Platform
 
 DOMAIN: Final = "abstract_thermostats"
-PLATFORMS: Final = [Platform.CLIMATE, Platform.SENSOR]
+PLATFORMS: Final = [Platform.TEXT, Platform.CLIMATE, Platform.SENSOR]
 
 CONF_AUTOMATION_ENTITY_ID: Final = "automation_entity_id"
+CONF_THERMOSTAT_DEVICE_ID: Final = "thermostat_device_id"
+CONF_ROOMS: Final = "rooms"
+CONF_CENTRAL_CLIMATE: Final = "central_climate"
+CONF_EXCLUDE_LABEL: Final = "exclude_label"
+CONF_LIMIT_TRVS_TO_CENTRAL: Final = "limit_trvs_to_central"
+CONF_RAISE_CENTRAL: Final = "raise_central"
+CONF_RAISE_CENTRAL_MAX: Final = "raise_central_max"
+CONF_AC_POLICY: Final = "ac_policy"
+CONF_AC_ASSIST: Final = "ac_assist"
+CONF_AC_ASSIST_GAP: Final = "ac_assist_gap"
+CONF_RUNAWAY_GUARD: Final = "runaway_guard"
+CONF_RUNAWAY_GUARD_TOLERANCE: Final = "runaway_guard_tolerance"
+CONF_WEATHER_ENTITY: Final = "weather_entity"
+CONF_OUTDOOR_TEMPERATURE: Final = "outdoor_temperature"
+CONF_OUTDOOR_HUMIDITY: Final = "outdoor_humidity"
+CONF_FEELS_LIKE: Final = "feels_like"
 SERVICE_POPULATE_ROOM_SELECTORS: Final = "populate_room_selectors"
+SERVICE_SET_ROOM_SCHEDULES: Final = "set_room_schedules"
+SERVICE_UPSERT_SCHEDULE: Final = "upsert_schedule"
+SERVICE_REMOVE_SCHEDULE: Final = "remove_schedule"
+SERVICE_SET_ACTIVE_SCHEDULE: Final = "set_active_schedule"
+
+# Schedule HVAC modes stored in `.storage` (match climate entity modes).
+SCHEDULE_MODE_OFF: Final = "off"
+SCHEDULE_MODE_HEAT: Final = "heat"
+SCHEDULE_MODE_COOL: Final = "cool"
+SCHEDULE_MODE_HEAT_COOL: Final = "heat_cool"
+SCHEDULE_MODES: Final = frozenset(
+    {
+        SCHEDULE_MODE_OFF,
+        SCHEDULE_MODE_HEAT,
+        SCHEDULE_MODE_COOL,
+        SCHEDULE_MODE_HEAT_COOL,
+    }
+)
 
 BLUEPRINT_PATH_SUFFIX: Final = "thermostat_rooms.yaml"
 AUTOMATION_DOMAIN: Final = "automation"
 EVENT_THERMOSTAT_ROOM_SET: Final = "esphome.thermostat_room_set"
+EVENT_THERMOSTAT_ROOMS_REQUEST: Final = "esphome.thermostat_rooms_request"
 
 # Attribute keys rendered as entity links in Home Assistant more-info.
 ATTR_AREA_ID: Final = "area_id"
@@ -34,6 +69,17 @@ ATTR_SETPOINTS: Final = "setpoints"
 ATTR_HVAC_MODES_BY_ENTITY: Final = "hvac_modes"
 ATTR_HVAC_ACTIONS_BY_ENTITY: Final = "hvac_actions"
 ATTR_ROOM_ICON: Final = "room_icon"
+ATTR_SCHEDULES: Final = "schedules"
+ATTR_ACTIVE_SCHEDULE_ID: Final = "active_schedule_id"
+ATTR_ACTIVE_SCHEDULE_NAME: Final = "active_schedule_name"
+ATTR_SCHEDULE_HOLD_UNTIL: Final = "schedule_hold_until"
+ATTR_SCHEDULE_STATUS: Final = "schedule_status"
+ATTR_SCHEDULE_ISSUES: Final = "schedule_issues"
+
+SCHEDULE_STATUS_OK: Final = "ok"
+SCHEDULE_STATUS_EMPTY: Final = "empty"
+SCHEDULE_STATUS_DEGRADED: Final = "degraded"
+SCHEDULE_ISSUE_MAX_ATTR: Final = 5
 
 # Material icons for blueprint room icon keys (match ESPHome thermostat glyphs).
 ROOM_ICON_MDI: Final = {

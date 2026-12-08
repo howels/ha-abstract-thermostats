@@ -3,12 +3,26 @@
     "step": {
       "user": {
         "title": "Abstract Thermostats",
-        "description": "Select a Thermostat rooms controller automation. One climate device is created per configured room.",
+        "description": "Import an existing Thermostat rooms controller automation, or bind an ESPHome thermostat and configure rooms in options.",
+        "data": {
+          "source": "Setup method"
+        }
+      },
+      "import_automation": {
+        "title": "Import from automation",
+        "description": "Copy rooms and policy from a Thermostat rooms controller automation into this integration.",
         "data": {
           "automation_entity_id": "Thermostat rooms automation"
         },
         "data_description": {
-          "automation_entity_id": "Choose the automation created from the Thermostat rooms controller blueprint."
+          "automation_entity_id": "Automation created from the Thermostat rooms controller blueprint."
+        }
+      },
+      "thermostat_device": {
+        "title": "ESPHome thermostat",
+        "description": "Select the howels thermostat device. Add rooms and policy afterwards under integration options.",
+        "data": {
+          "thermostat_device_id": "Thermostat device"
         }
       }
     },
@@ -17,15 +31,23 @@
       "no_rooms": "That automation has no rooms configured."
     },
     "abort": {
-      "already_configured": "Already configured for that automation.",
+      "already_configured": "This thermostat is already configured.",
       "no_automations": "No thermostat_rooms automations found. Create one from the Thermostat rooms controller blueprint first."
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "Reload rooms",
-        "description": "Submit to populate empty radiator/AC selectors and reload climate devices from {automation}."
+        "title": "Abstract Thermostats",
+        "description": "Edit rooms or policy for {title}, then reload the integration."
+      },
+      "rooms": {
+        "title": "Rooms",
+        "description": "Configure up to six rooms. Leave a slot empty to omit it."
+      },
+      "policy": {
+        "title": "Policy and weather",
+        "description": "Central heating limits, AC behaviour, runaway guard, and outdoor weather sources for the ESPHome dial."
       }
     }
   },
@@ -82,6 +104,11 @@
             "name": "Room icon"
           }
         }
+      }
+    },
+    "text": {
+      "room_targets": {
+        "name": "Room targets"
       }
     },
     "sensor": {

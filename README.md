@@ -1,8 +1,10 @@
 # Abstract Thermostats
 
-Home Assistant custom integration that creates one abstract `climate` device per room configured in a [esphome-thermostat](https://github.com/howels/esphome-thermostat) **Thermostat rooms controller** automation.
+Home Assistant custom integration that owns the rotary thermostat hub: configuration (formerly the thermostat_rooms blueprint), per-room climates, schedules, and the `room_targets` text map. Pair it with [esphome-thermostat](https://github.com/howels/esphome-thermostat) firmware.
 
 Modes match the rotary thermostat menu: **Off**, **Heat**, **Cool**, **Heat/Cool**.
+
+**Hub device** (one per config entry) owns `text.*_room_targets` and is parent of each room climate. Schedules and targets share `.storage/abstract_thermostats`. The coordinator pushes `set_rooms` to the dial. Enable **Abstract Thermostats owns dial** on the companion automation so the blueprint stops duplicating that work (weather stays on the automation for now).
 
 ## Behaviour
 
@@ -18,6 +20,29 @@ Policy (central heating limits, AC assist, offsets, runaway guard) is read from 
 Empty **Radiator valves** / **Air conditioning** selectors on that automation are filled from the area and saved into `automations.yaml` (service `abstract_thermostats.populate_room_selectors`, also run on setup and on Reload rooms). Non-empty lists are left alone as manual overrides. Clear a list and save, then reload rooms or wait for the automation run, to re-discover.
 
 HVAC mode (Off / Heat / Cool / Heat/Cool) mirrors the central heating climate that the ESPHome dial writes. Changing mode on a room climate writes the same mode back to that central entity so the dial stays aligned.
+
+## Room schedules
+
+Free-form daily schedules are stored in Home Assistant `.storage` (`abstract_thermostats.schedules`), not on the ESPHome `room_targets` text entity (that entity remains the short `area=21.0;…` setpoint map). Wire formats and the schedule JSON shape are documented under [`contract/`](contract/).
+
+Each room may have several named schedules; at most one is active. An entry is a time, a mode (`heat` / `cool` / `heat_cool` / `off`), and a setpoint (omitted when off). The integration applies the current entry every minute, on startup, and when schedules change. Manual dial or climate changes while a schedule is active hold until the next entry (hold is persisted); deactivate a schedule in the card for lasting manual control.
+
+Invalid service writes raise `ServiceValidationError` with field paths. Storage load coerces bad rows and surfaces `schedule_status` / `schedule_issues` on the room climate without unloading the integration. Room climate attributes also expose `schedules`, `active_schedule_id`, `active_schedule_name`, and `schedule_hold_until`. Services: `set_room_schedules`, `upsert_schedule`, `remove_schedule`, `set_active_schedule`.
+
+### Schedule card
+
+1. After the integration loads, add a Lovelace resource:
+   - URL: `/abstract_thermostats/schedule-card.js`
+   - Type: JavaScript module
+2. Add a card:
+
+```yaml
+type: custom:abstract-thermostats-schedule-card
+title: Room schedules
+# entity: climate.living_room   # optional default room
+```
+
+The card lists abstract room climates, creates and renames schedules, edits the 24-hour entry bar, and activates one schedule or returns the room to manual control. The ESPHome dial continues to show the effective target via `set_rooms`; it does not edit schedule JSON.
 
 ## Device sensors
 
@@ -49,6 +74,10 @@ Each room climate still exposes linked entities and the last control decision:
 | Temperature source | Which class of sensor produced the room temperature |
 | Control path | Off / Heat / Cool / Idle at target |
 | Setpoint actions | Per-actuator commands with reasons (offsets, central cap, AC assist, runaway guard) |
+| Schedules | Named daily schedules for the room (from `.storage`) |
+| Active schedule id / name | Currently active schedule, if any |
+| Schedule hold until | Manual override expiry while a schedule remains active |
+| Schedule status / issues | `ok` / `empty` / `degraded`, plus capped validation messages |
 
 Entity-id attributes render as links in the more-info dialog.
 
@@ -57,9 +86,10 @@ Entity-id attributes render as links in the more-info dialog.
 1. Copy `custom_components/abstract_thermostats` into Home Assistant `config/custom_components/`, or add this repository in HACS as a custom integration.
 2. Restart Home Assistant.
 3. Settings → Devices & services → Add integration → **Abstract Thermostats**.
-4. Select the Thermostat rooms controller automation.
+4. Import from an existing thermostat_rooms automation, or select the ESPHome thermostat device and configure rooms in **Configure**.
+5. Re-import the thermostat_rooms blueprint, enable **Abstract Thermostats owns dial**, and reload the automation.
 
-After changing rooms or policy on that automation, open the integration options and submit **Reload rooms**, or wait for the one-minute refresh of targets and setpoints. Adding or removing rooms requires that reload so climate devices are recreated.
+Edit rooms and policy under the integration options (not the automation). Wire contracts live in [`contract/`](contract/).
 
 ## Startup
 

@@ -1,0 +1,289 @@
+"""Hub coordinator: dial room list push and thermostat_room_set handling."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import timedelta
+import logging
+from typing import Any
+
+from homeassistant.components.climate import (
+    ATTR_TEMPERATURE,
+    DOMAIN as CLIMATE_DOMAIN,
+    SERVICE_SET_TEMPERATURE,
+)
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import (
+    ATTR_ENTITY_ID,
+    EVENT_HOMEASSISTANT_STARTED,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+)
+from homeassistant.core import CoreState, Event, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.helpers.event import async_call_later, async_track_time_interval
+
+from .blueprint import ThermostatBlueprintConfig, integration_owns_dial
+from .const import (
+    DOMAIN,
+    EVENT_THERMOSTAT_ROOMS_REQUEST,
+    EVENT_THERMOSTAT_ROOM_SET,
+    MAX_TEMP,
+    MIN_TEMP,
+    UPDATE_INTERVAL_SECONDS,
+)
+from .helpers import async_persist_room_target
+from .schedule_services import SIGNAL_SCHEDULES_UPDATED
+from .set_rooms import (
+    build_set_rooms_payload,
+    esphome_service_suffix,
+    room_climate_entity_id,
+)
+
+_LOGGER = logging.getLogger(__name__)
+
+_PUSH_DEBOUNCE = timedelta(seconds=1)
+
+
+def resolve_thermostat_node_name(
+    hass: HomeAssistant, thermostat_device_id: str | None
+) -> str:
+    """Read the ESPHome Node name from the device _node_name sensor."""
+    if not thermostat_device_id:
+        return ""
+    ent_reg = er.async_get(hass)
+    node_entity: str | None = None
+    for entry in er.async_entries_for_device(ent_reg, thermostat_device_id):
+        if entry.entity_id.endswith("_node_name"):
+            node_entity = entry.entity_id
+            break
+    if node_entity is None:
+        return ""
+    state = hass.states.get(node_entity)
+    if state is None:
+        return ""
+    name = str(state.state).strip()
+    if name.lower() in ("unknown", "unavailable", "none", ""):
+        return ""
+    return name
+
+
+class ThermostatHubCoordinator:
+    """One instance per config entry: dial sync and set_rooms push."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        config: ThermostatBlueprintConfig,
+    ) -> None:
+        self.hass = hass
+        self._entry = entry
+        self._config = config
+        self._room_ids = {room.area_id for room in config.rooms}
+        self._unsubs: list[Callable[[], None]] = []
+        self._debounce_unsub: Callable[[], None] | None = None
+
+    def _node_name(self) -> str:
+        return resolve_thermostat_node_name(self.hass, self._config.thermostat_device_id)
+
+    def _owns_dial(self) -> bool:
+        return integration_owns_dial(self.hass, self._config)
+
+    @callback
+    def async_request_set_rooms_push(self, *, debounce: bool = True) -> None:
+        """Queue a set_rooms push after climate or schedule apply."""
+        if not self._owns_dial():
+            return
+        self._schedule_push(debounce=debounce)
+
+    async def async_start(self) -> None:
+        """Register bus listeners and periodic refresh."""
+        self._unsubs.append(
+            self.hass.bus.async_listen(EVENT_THERMOSTAT_ROOM_SET, self._async_dial_set)
+        )
+        self._unsubs.append(
+            self.hass.bus.async_listen(
+                EVENT_THERMOSTAT_ROOMS_REQUEST, self._async_rooms_request
+            )
+        )
+        self._unsubs.append(
+            async_dispatcher_connect(
+                self.hass, SIGNAL_SCHEDULES_UPDATED, self._async_schedules_updated
+            )
+        )
+        self._unsubs.append(
+            async_track_time_interval(
+                self.hass,
+                self._async_interval_push,
+                timedelta(seconds=UPDATE_INTERVAL_SECONDS),
+            )
+        )
+        if self.hass.state is CoreState.running:
+            self._schedule_push(debounce=False)
+        else:
+            self._unsubs.append(
+                self.hass.bus.async_listen_once(
+                    EVENT_HOMEASSISTANT_STARTED, self._async_core_started
+                )
+            )
+
+    async def async_stop(self) -> None:
+        """Drop listeners and pending debounced push."""
+        if self._debounce_unsub is not None:
+            self._debounce_unsub()
+            self._debounce_unsub = None
+        for unsub in self._unsubs:
+            unsub()
+        self._unsubs.clear()
+
+    def _event_matches_node(self, event: Event) -> bool:
+        node_name = self._node_name()
+        if not node_name:
+            return False
+        data = event.data or {}
+        node = data.get("node")
+        if node is None:
+            return False
+        return str(node) == node_name
+
+    @callback
+    def _async_dial_set(self, event: Event) -> None:
+        if not self._owns_dial():
+            return
+        if not self._event_matches_node(event):
+            return
+        data = event.data or {}
+        area_id = data.get("room")
+        if area_id not in self._room_ids:
+            return
+        try:
+            temperature = float(data.get("temperature"))
+        except (TypeError, ValueError):
+            return
+        temperature = max(MIN_TEMP, min(MAX_TEMP, temperature))
+        self._entry.async_create_task(
+            self.hass,
+            self._async_handle_dial_set(str(area_id), temperature),
+            f"{DOMAIN}_dial_set_{area_id}",
+        )
+
+    @callback
+    def _async_rooms_request(self, event: Event) -> None:
+        if not self._owns_dial():
+            return
+        if not self._event_matches_node(event):
+            return
+        self._schedule_push(debounce=True)
+
+    @callback
+    def _async_schedules_updated(self, entry_id: str, _area_id: str) -> None:
+        if entry_id != self._entry.entry_id or not self._owns_dial():
+            return
+        self._schedule_push(debounce=True)
+
+    @callback
+    def _async_interval_push(self, _now: Any) -> None:
+        if self.hass.state is not CoreState.running or not self._owns_dial():
+            return
+        self._schedule_push(debounce=True)
+
+    @callback
+    def _async_core_started(self, _event: Event) -> None:
+        self._schedule_push(debounce=False)
+
+    @callback
+    def _schedule_push(self, *, debounce: bool) -> None:
+        if not self._owns_dial():
+            return
+        if not debounce:
+            if self._debounce_unsub is not None:
+                self._debounce_unsub()
+                self._debounce_unsub = None
+            self._entry.async_create_task(
+                self.hass,
+                self._async_push_set_rooms(),
+                f"{DOMAIN}_set_rooms_{self._entry.entry_id}",
+            )
+            return
+        if self._debounce_unsub is not None:
+            return
+
+        @callback
+        def _fire(_now: Any) -> None:
+            self._debounce_unsub = None
+            self._entry.async_create_task(
+                self.hass,
+                self._async_push_set_rooms(),
+                f"{DOMAIN}_set_rooms_{self._entry.entry_id}",
+            )
+
+        self._debounce_unsub = async_call_later(self.hass, _PUSH_DEBOUNCE, _fire)
+
+    async def _async_handle_dial_set(self, area_id: str, temperature: float) -> None:
+        await async_persist_room_target(
+            self.hass,
+            self._entry.entry_id,
+            self._config,
+            area_id,
+            temperature,
+        )
+        climate_entity = room_climate_entity_id(
+            self.hass, self._entry.entry_id, area_id
+        )
+        if climate_entity is not None:
+            try:
+                await self.hass.services.async_call(
+                    CLIMATE_DOMAIN,
+                    SERVICE_SET_TEMPERATURE,
+                    {ATTR_ENTITY_ID: climate_entity, ATTR_TEMPERATURE: temperature},
+                    blocking=True,
+                )
+            except HomeAssistantError:
+                _LOGGER.debug(
+                    "Dial set could not update climate %s for %s",
+                    climate_entity,
+                    area_id,
+                    exc_info=True,
+                )
+        await self._async_push_set_rooms(
+            dial_overrides={area_id: temperature},
+        )
+
+    async def _async_push_set_rooms(
+        self,
+        *,
+        dial_overrides: dict[str, float] | None = None,
+    ) -> None:
+        if not self._owns_dial():
+            return
+        node_name = self._node_name()
+        if not node_name:
+            return
+        payload = build_set_rooms_payload(
+            self.hass,
+            self._entry.entry_id,
+            self._config,
+            dial_overrides=dial_overrides,
+        )
+        suffix = esphome_service_suffix(node_name)
+        controller_name = (self._entry.title or "Abstract Thermostats").strip()
+        for service, data in (
+            (f"{suffix}_set_rooms", {"data": payload}),
+            (f"{suffix}_set_controller", {"name": controller_name}),
+        ):
+            try:
+                await self.hass.services.async_call(
+                    "esphome",
+                    service,
+                    data,
+                    blocking=False,
+                )
+            except HomeAssistantError:
+                _LOGGER.debug(
+                    "ESPHome service esphome.%s failed (device offline?)",
+                    service,
+                    exc_info=True,
+                )

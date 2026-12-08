@@ -16,7 +16,6 @@ from homeassistant.components.climate import (
     HVACMode,
     SERVICE_SET_HVAC_MODE,
 )
-from homeassistant.components.text import DOMAIN as TEXT_DOMAIN
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     ATTR_ENTITY_ID,
@@ -29,11 +28,13 @@ from homeassistant.core import CoreState, Event, HomeAssistant, State, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import (
     async_track_state_change_event,
     async_track_time_interval,
 )
 from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.util import dt as dt_util
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -42,8 +43,12 @@ from .blueprint import (
     ThermostatBlueprintConfig,
     async_read_blueprint_config,
     async_room_display_name,
+    integration_owns_dial,
 )
+from .config_model import entry_has_stored_rooms
 from .const import (
+    ATTR_ACTIVE_SCHEDULE_ID,
+    ATTR_ACTIVE_SCHEDULE_NAME,
     ATTR_AIR_CONDITIONING_ENTITY_IDS,
     ATTR_AREA_ID,
     ATTR_AUTOMATION_ENTITY_ID,
@@ -54,8 +59,13 @@ from .const import (
     ATTR_RADIATOR_VALVE_ENTITY_IDS,
     ATTR_ROOM_ICON,
     ATTR_ROOM_TEMPERATURE_SOURCE,
+    ATTR_SCHEDULE_HOLD_UNTIL,
+    ATTR_SCHEDULE_ISSUES,
+    ATTR_SCHEDULE_STATUS,
+    ATTR_SCHEDULES,
     ATTR_SETPOINT_ACTIONS,
     ATTR_TEMPERATURE_SENSOR_ENTITY_IDS,
+    SCHEDULE_STATUS_EMPTY,
     DEFAULT_TARGET_TEMP,
     DOMAIN,
     EVENT_THERMOSTAT_ROOM_SET,
@@ -65,23 +75,27 @@ from .const import (
     PATH_LABELS,
     PATH_OFF,
     ROLE_ROOM,
+    SCHEDULE_MODE_OFF,
     SOURCE_LABELS,
     SOURCE_NONE,
     TEMP_STEP,
     UPDATE_INTERVAL_SECONDS,
 )
-from .controller import (
-    async_apply_room_control,
-    format_room_targets,
-    parse_room_targets,
+from .controller import async_apply_room_control
+from .helpers import (
+    async_persist_room_target,
+    read_room_target,
+    room_targets_entity_id,
+    tracked_member_entity_ids,
 )
-from .helpers import room_targets_entity_id, tracked_member_entity_ids
 from .members import (
     aggregate_hvac_action,
     discover_room_members,
     supports_mode,
 )
 from .models import ControlResult, RoomMembers, SetpointAction
+from .schedule_services import SIGNAL_SCHEDULES_UPDATED
+from .schedules import active_schedule, async_get_schedule_store
 
 SUPPORTED_HVAC_MODES = [
     HVACMode.OFF,
@@ -178,9 +192,34 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Linked inputs/actuators and the last control decisions."""
+        """Linked inputs/actuators, schedules, and the last control decisions."""
         members = self._members
         source = members.temperature_source
+        schedules: list[dict[str, Any]] = []
+        active_id: str | None = None
+        active_name = ""
+        hold_until: str | None = None
+        schedule_status = SCHEDULE_STATUS_EMPTY
+        schedule_issues: list[str] = []
+        store = async_get_schedule_store(self.hass)
+        if store is not None:
+            room_schedules = store.room_schedules(
+                self._entry.entry_id, self._room.area_id
+            )
+            schedules = [schedule.as_dict() for schedule in room_schedules]
+            active = active_schedule(room_schedules)
+            if active is not None:
+                active_id = active.id
+                active_name = active.name
+            expiry = store.hold_until(self._entry.entry_id, self._room.area_id)
+            if expiry is not None:
+                hold_until = expiry.isoformat()
+            schedule_status = store.room_status(
+                self._entry.entry_id, self._room.area_id
+            )
+            schedule_issues = store.room_issues(
+                self._entry.entry_id, self._room.area_id
+            )
         return {
             ATTR_AREA_ID: self._room.area_id,
             ATTR_TEMPERATURE_SENSOR_ENTITY_IDS: list(members.sensors),
@@ -194,7 +233,68 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
             ATTR_COOL_MAX_OFFSET: self._room.cool_max_offset,
             ATTR_AUTOMATION_ENTITY_ID: self._config.automation_entity_id,
             ATTR_ROOM_ICON: self._room.icon or "",
+            ATTR_SCHEDULES: schedules,
+            ATTR_ACTIVE_SCHEDULE_ID: active_id,
+            ATTR_ACTIVE_SCHEDULE_NAME: active_name,
+            ATTR_SCHEDULE_HOLD_UNTIL: hold_until,
+            ATTR_SCHEDULE_STATUS: schedule_status,
+            ATTR_SCHEDULE_ISSUES: schedule_issues,
         }
+
+    def _schedule_owns_mode(self) -> bool:
+        """Return True when an active schedule with entries drives this room."""
+        store = async_get_schedule_store(self.hass)
+        if store is None:
+            return False
+        return (
+            active_schedule(
+                store.room_schedules(self._entry.entry_id, self._room.area_id)
+            )
+            is not None
+        )
+
+    def _mark_schedule_hold(self) -> None:
+        """Hold schedule apply until the next entry after a manual change."""
+        store = async_get_schedule_store(self.hass)
+        if store is None or not self._schedule_owns_mode():
+            return
+        store.set_hold_until_next(self._entry.entry_id, self._room.area_id)
+
+    async def _async_apply_schedule(self) -> bool:
+        """Apply the active schedule entry when not on hold. Returns True if applied."""
+        store = async_get_schedule_store(self.hass)
+        if store is None:
+            return False
+        schedule, entry = store.resolve_for_room(
+            self._entry.entry_id, self._room.area_id, dt_util.now()
+        )
+        if schedule is None or entry is None:
+            return False
+        mode = self._parse_supported_mode(entry.mode)
+        if mode is None:
+            _LOGGER.warning(
+                "Schedule entry for %s has unsupported mode %s",
+                self._room.area_id,
+                entry.mode,
+            )
+            return False
+        self._attr_hvac_mode = mode
+        if entry.mode != SCHEDULE_MODE_OFF:
+            if entry.setpoint is None:
+                _LOGGER.warning(
+                    "Schedule entry for %s mode %s is missing a setpoint",
+                    self._room.area_id,
+                    entry.mode,
+                )
+                return False
+            self._attr_native_target_temperature = float(entry.setpoint)
+        # Schedule-owned mode must not fight the central dial mirror.
+        self._syncing_from_central = True
+        try:
+            await self._async_apply()
+        finally:
+            self._syncing_from_central = False
+        return True
 
     async def async_added_to_hass(self) -> None:
         """Restore state, place the entity in its area, and track members."""
@@ -203,14 +303,16 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
 
         try:
             self._place_device_in_area()
-            self._link_via_thermostat_device()
+            self._link_via_hub_device()
 
             stored = self._read_stored_target()
             if stored is not None:
                 self._attr_native_target_temperature = stored
 
             # Prefer the ESPHome-linked central climate mode when available.
-            self._absorb_central_hvac_mode()
+            # Active schedules own the room mode and skip the central mirror.
+            if not self._schedule_owns_mode():
+                self._absorb_central_hvac_mode()
             self._refresh_from_members()
             self._retarget_listeners()
         except Exception:  # noqa: BLE001 — entity must remain available
@@ -225,14 +327,26 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
                 timedelta(seconds=UPDATE_INTERVAL_SECONDS),
             )
         )
+        entry_data = self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id, {})
+        if (
+            entry_data.get("hub_coordinator") is None
+            and integration_owns_dial(self.hass, self._config)
+        ):
+            self.async_on_remove(
+                self.hass.bus.async_listen(
+                    EVENT_THERMOSTAT_ROOM_SET, self._async_dial_set
+                )
+            )
         self.async_on_remove(
-            self.hass.bus.async_listen(EVENT_THERMOSTAT_ROOM_SET, self._async_dial_set)
+            async_dispatcher_connect(
+                self.hass, SIGNAL_SCHEDULES_UPDATED, self._async_schedules_updated
+            )
         )
         self.async_on_remove(self._async_unsubscribe_members)
         if self.hass.state is CoreState.running:
             self._entry.async_create_task(
                 self.hass,
-                self._async_apply_if_active(),
+                self._async_startup_control(),
                 f"{DOMAIN}_apply_{self._room.area_id}",
             )
         else:
@@ -276,9 +390,10 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
             device.id, area_id=self._room.area_id
         )
 
-    def _link_via_thermostat_device(self) -> None:
-        """Attach this room device under the ESPHome thermostat when known."""
-        parent_id = self._config.thermostat_device_id
+    def _link_via_hub_device(self) -> None:
+        """Attach this room device under the integration hub."""
+        entry_data = self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id, {})
+        parent_id = entry_data.get("hub_device_id")
         if not parent_id:
             return
         dev_reg = dr.async_get(self.hass)
@@ -307,33 +422,39 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
                 self.hass, new_tracked, self._async_member_changed
             )
 
+    def _hub_coordinator(self):
+        entry_data = self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id, {})
+        return entry_data.get("hub_coordinator")
+
+    def _notify_hub_set_rooms(self) -> None:
+        coordinator = self._hub_coordinator()
+        if coordinator is not None:
+            coordinator.async_request_set_rooms_push()
+
     def _targets_entity_id(self) -> str | None:
-        return room_targets_entity_id(self.hass, self._config.thermostat_device_id)
+        return room_targets_entity_id(
+            self.hass,
+            self._entry.entry_id,
+            thermostat_device_id=self._config.thermostat_device_id,
+        )
 
     def _read_stored_target(self) -> float | None:
-        entity_id = self._targets_entity_id()
-        if not entity_id:
-            return None
-        state = self.hass.states.get(entity_id)
-        if state is None:
-            return None
-        return parse_room_targets(state.state).get(self._room.area_id)
+        return read_room_target(
+            self.hass,
+            self._entry.entry_id,
+            self._room.area_id,
+            thermostat_device_id=self._config.thermostat_device_id,
+        )
 
     async def _async_persist_target(self) -> None:
-        entity_id = self._targets_entity_id()
-        if not entity_id or self._attr_native_target_temperature is None:
+        if self._attr_native_target_temperature is None:
             return
-        state = self.hass.states.get(entity_id)
-        current = parse_room_targets(state.state if state else None)
-        current[self._room.area_id] = float(self._attr_native_target_temperature)
-        value = format_room_targets(
-            current, [room.area_id for room in self._config.rooms]
-        )
-        await self.hass.services.async_call(
-            TEXT_DOMAIN,
-            "set_value",
-            {ATTR_ENTITY_ID: entity_id, "value": value},
-            blocking=False,
+        await async_persist_room_target(
+            self.hass,
+            self._entry.entry_id,
+            self._config,
+            self._room.area_id,
+            float(self._attr_native_target_temperature),
         )
 
     def _member_entity_ids(self) -> list[str]:
@@ -423,6 +544,20 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
 
     async def _async_central_mode_changed(self) -> None:
         """Apply room control after absorbing a central/ESPHome mode change."""
+        if self._schedule_owns_mode():
+            # Dial mode while a schedule is active: hold until the next entry.
+            central = self._config.central_climate
+            state = self.hass.states.get(central) if central else None
+            mode = self._parse_supported_mode(state.state if state else None)
+            if mode is not None and mode != self._attr_hvac_mode:
+                self._mark_schedule_hold()
+                self._attr_hvac_mode = mode
+                await self._async_apply()
+                return
+            self._refresh_from_members()
+            self._retarget_listeners()
+            self.async_write_ha_state()
+            return
         if not self._absorb_central_hvac_mode():
             self._refresh_from_members()
             self._retarget_listeners()
@@ -458,6 +593,11 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
 
     async def _async_core_started(self, _event: Event) -> None:
         """Drive actuators once after startup finishes, without waiting for the interval."""
+        await self._async_startup_control()
+
+    async def _async_startup_control(self) -> None:
+        if await self._async_apply_schedule():
+            return
         await self._async_apply_if_active()
 
     async def _async_apply_if_active(self) -> None:
@@ -467,17 +607,41 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         if self._attr_native_target_temperature is not None:
             await self._async_apply()
 
+    @callback
+    def _async_schedules_updated(self, entry_id: str, area_id: str) -> None:
+        if entry_id != self._entry.entry_id or area_id != self._room.area_id:
+            return
+        self._entry.async_create_task(
+            self.hass,
+            self._async_on_schedule_document_changed(),
+            f"{DOMAIN}_schedule_{self._room.area_id}",
+        )
+
+    async def _async_on_schedule_document_changed(self) -> None:
+        # Hold is cleared only when the active schedule id changes (store).
+        if await self._async_apply_schedule():
+            return
+        self.async_write_ha_state()
+
     async def _async_interval(self, _now: Any) -> None:
         if not self._core_ready_for_control():
             return
 
-        refreshed = async_read_blueprint_config(
-            self.hass, self._config.automation_entity_id
-        )
-        if refreshed is not None:
-            self._update_shared_config(refreshed)
+        if not entry_has_stored_rooms(self._entry.data):
+            automation_entity_id = self._config.automation_entity_id
+            if automation_entity_id:
+                refreshed = async_read_blueprint_config(
+                    self.hass, automation_entity_id
+                )
+                if refreshed is not None:
+                    self._update_shared_config(refreshed)
 
-        mode_changed = self._absorb_central_hvac_mode()
+        if await self._async_apply_schedule():
+            return
+
+        mode_changed = False
+        if not self._schedule_owns_mode():
+            mode_changed = self._absorb_central_hvac_mode()
         self._refresh_from_members()
         if (
             self._attr_hvac_mode != HVACMode.OFF
@@ -496,10 +660,12 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
             temperature = float(data.get("temperature"))
         except (TypeError, ValueError):
             return
+        self._mark_schedule_hold()
         self._attr_native_target_temperature = temperature
         if self._attr_hvac_mode == HVACMode.OFF:
             self._attr_hvac_mode = HVACMode.HEAT_COOL
-            await self._async_push_mode_to_central(HVACMode.HEAT_COOL)
+            if not self._schedule_owns_mode():
+                await self._async_push_mode_to_central(HVACMode.HEAT_COOL)
         await self._async_apply()
 
     async def _async_apply(self) -> None:
@@ -521,6 +687,7 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
             )
             self._apply_result(result)
             self.async_write_ha_state()
+            self._notify_hub_set_rooms()
         except Exception:  # noqa: BLE001 — never fail the entity or Core on actuator errors
             _LOGGER.exception(
                 "Failed to apply control for area %s", self._room.area_id
@@ -532,14 +699,17 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         """Set Off, Heat, Cool, or Heat/Cool and mirror onto the central climate."""
         if hvac_mode not in SUPPORTED_HVAC_MODES:
             return
+        self._mark_schedule_hold()
         self._attr_hvac_mode = hvac_mode
-        await self._async_push_mode_to_central(hvac_mode)
+        if not self._schedule_owns_mode():
+            await self._async_push_mode_to_central(hvac_mode)
         await self._async_apply()
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set the room target temperature."""
         if (temperature := kwargs.get(ATTR_TEMPERATURE)) is None:
             return
+        self._mark_schedule_hold()
         self._attr_native_target_temperature = float(temperature)
         mode_changed = False
         if (mode := kwargs.get(ATTR_HVAC_MODE)) is not None:
@@ -550,7 +720,7 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         if self._attr_hvac_mode == HVACMode.OFF:
             self._attr_hvac_mode = HVACMode.HEAT_COOL
             mode_changed = True
-        if mode_changed:
+        if mode_changed and not self._schedule_owns_mode():
             await self._async_push_mode_to_central(self._attr_hvac_mode)
         await self._async_apply()
 

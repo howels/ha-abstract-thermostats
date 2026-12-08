@@ -693,6 +693,9 @@ def parse_room_targets(raw: str | None) -> dict[str, float]:
         if "=" not in pair:
             continue
         key, value = pair.split("=", 1)
+        key = key.strip()
+        if not key or "=" in key or ";" in key:
+            continue
         try:
             result[key] = float(value)
         except ValueError:
@@ -702,6 +705,13 @@ def parse_room_targets(raw: str | None) -> dict[str, float]:
 
 def format_room_targets(targets: dict[str, float], area_order: list[str]) -> str:
     """Serialise room targets in blueprint area order."""
-    return ";".join(
-        f"{area}={targets[area]:.1f}" for area in area_order if area in targets
-    )
+    from .wire_format import room_targets_key_ok
+
+    parts: list[str] = []
+    for area in area_order:
+        if area not in targets:
+            continue
+        if not room_targets_key_ok(area):
+            continue
+        parts.append(f"{area}={targets[area]:.1f}")
+    return ";".join(parts)

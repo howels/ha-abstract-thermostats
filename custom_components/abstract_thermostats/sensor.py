@@ -47,8 +47,7 @@ from .const import (
     SOURCE_LABELS,
     UPDATE_INTERVAL_SECONDS,
 )
-from .controller import parse_room_targets
-from .helpers import room_targets_entity_id, tracked_member_entity_ids
+from .helpers import read_room_target, room_targets_entity_id, tracked_member_entity_ids
 from .members import build_room_detail
 from .models import ClimateUnitReading, RoomDetail
 
@@ -117,16 +116,19 @@ class RoomSensorMonitor:
         return list(self._sensors)
 
     def targets_entity_id(self) -> str | None:
-        return room_targets_entity_id(self.hass, self.config.thermostat_device_id)
+        return room_targets_entity_id(
+            self.hass,
+            self.entry.entry_id,
+            thermostat_device_id=self.config.thermostat_device_id,
+        )
 
     def requested_target(self) -> float | None:
-        entity_id = self.targets_entity_id()
-        if not entity_id:
-            return None
-        state = self.hass.states.get(entity_id)
-        if state is None:
-            return None
-        return parse_room_targets(state.state).get(self.room.area_id)
+        return read_room_target(
+            self.hass,
+            self.entry.entry_id,
+            self.room.area_id,
+            thermostat_device_id=self.config.thermostat_device_id,
+        )
 
     def attach(self, sensor: AbstractRoomSensor) -> None:
         """Start shared listeners when the first sensor is added; stop on last remove."""
@@ -175,10 +177,9 @@ class RoomSensorMonitor:
 
     def refresh(self, *, include_blueprint: bool) -> None:
         """Refresh member readings; optionally re-read blueprint room config."""
-        if include_blueprint:
-            refreshed = async_read_blueprint_config(
-                self.hass, self.config.automation_entity_id
-            )
+        automation_entity_id = self.config.automation_entity_id
+        if include_blueprint and automation_entity_id:
+            refreshed = async_read_blueprint_config(self.hass, automation_entity_id)
             if refreshed is not None:
                 for room in refreshed.rooms:
                     if room.area_id == self.room.area_id:

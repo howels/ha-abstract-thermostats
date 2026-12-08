@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import logging
 from typing import Any
 
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
 
+from .config_model import (
+    RoomConfig,
+    ThermostatConfig,
+    _as_bool,
+    _as_float,
+    as_entity_ids,
+    as_str,
+)
 from .const import (
     AUTOMATION_DOMAIN,
     BLUEPRINT_PATH_SUFFIX,
@@ -27,85 +34,8 @@ _LOGGER = logging.getLogger(__name__)
 # string here so config_flow import does not pull the blueprint component.
 CONF_USE_BLUEPRINT = "use_blueprint"
 
-
-@dataclass(slots=True, frozen=True)
-class RoomConfig:
-    """One room slot from the blueprint."""
-
-    area_id: str
-    icon: str
-    temp_sensor: str | None
-    heat_max_offset: float
-    cool_max_offset: float
-    # Empty tuples mean auto-discover from the area (blueprint default).
-    trvs: tuple[str, ...] = ()
-    acs: tuple[str, ...] = ()
-
-    @property
-    def name(self) -> str:
-        """Fallback name when the area registry has no entry yet."""
-        return self.area_id.replace("_", " ").title()
-
-
-@dataclass(slots=True, frozen=True)
-class ThermostatBlueprintConfig:
-    """Policy and rooms taken from one thermostat_rooms automation."""
-
-    automation_entity_id: str
-    blueprint_path: str
-    rooms: tuple[RoomConfig, ...]
-    central_climate: str
-    exclude_label: str
-    limit_trvs_to_central: bool
-    raise_central: bool
-    raise_central_max: float
-    ac_policy: str
-    ac_assist: bool
-    ac_assist_gap: float
-    runaway_guard: bool
-    runaway_guard_tolerance: float
-    thermostat_device_id: str | None
-
-
-def _as_float(value: Any, default: float) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
-
-
-def _as_bool(value: Any, default: bool = False) -> bool:
-    if isinstance(value, bool):
-        return value
-    if value in (None, ""):
-        return default
-    if isinstance(value, str):
-        return value.strip().lower() in ("1", "true", "yes", "on")
-    return bool(value)
-
-
-def as_str(value: Any, default: str = "") -> str:
-    """Normalise a blueprint scalar to a stripped string."""
-    if value is None:
-        return default
-    text = str(value).strip()
-    return text if text else default
-
-
-def as_entity_ids(value: Any) -> tuple[str, ...]:
-    """Normalise a blueprint entity or entity-list input to entity ids."""
-    if value is None or value == "":
-        return ()
-    if isinstance(value, str):
-        text = value.strip()
-        return (text,) if text else ()
-    if isinstance(value, (list, tuple, set)):
-        return tuple(
-            text
-            for item in value
-            if (text := as_str(item))
-        )
-    return ()
+# Runtime config type; blueprint read returns the same shape as entry storage.
+ThermostatBlueprintConfig = ThermostatConfig
 
 
 def is_thermostat_rooms_blueprint(path: str | None) -> bool:
@@ -226,7 +156,7 @@ def _parse_rooms_from_inputs(inputs: dict[str, Any]) -> list[RoomConfig]:
 @callback
 def async_read_blueprint_config(
     hass: HomeAssistant, automation_entity_id: str
-) -> ThermostatBlueprintConfig | None:
+) -> ThermostatConfig | None:
     """Load rooms and policy from the selected thermostat_rooms automation."""
     raw = async_get_automation_raw_config(hass, automation_entity_id)
     if raw is None:
@@ -263,7 +193,12 @@ def async_read_blueprint_config(
             automation_entity_id,
         )
 
-    return ThermostatBlueprintConfig(
+    device_raw = inputs.get("thermostat_device")
+    thermostat_device_id = as_str(device_raw) if isinstance(device_raw, str) else (
+        as_str(device_raw) or None
+    )
+
+    return ThermostatConfig(
         automation_entity_id=automation_entity_id,
         blueprint_path=path,
         rooms=tuple(rooms),
@@ -285,8 +220,39 @@ def async_read_blueprint_config(
         runaway_guard_tolerance=_as_float(
             inputs.get("runaway_guard_tolerance"), DEFAULT_RUNAWAY_TOLERANCE
         ),
-        thermostat_device_id=as_str(inputs.get("thermostat_device")) or None,
+        thermostat_device_id=thermostat_device_id or None,
+        weather_entity=as_str(inputs.get("weather_entity")),
+        outdoor_temperature=as_str(inputs.get("outdoor_temperature")),
+        outdoor_humidity=as_str(inputs.get("outdoor_humidity")),
+        feels_like=as_str(inputs.get("feels_like")),
     )
+
+
+BLUEPRINT_INPUT_OWNS_DIAL = "abstract_thermostats_owns_dial"
+
+
+@callback
+def integration_owns_dial(
+    hass: HomeAssistant, config: ThermostatConfig
+) -> bool:
+    """Return whether this integration should drive dial events and set_rooms.
+
+    Pure integration entries (no bound automation) always own the dial. When a
+    thermostat_rooms automation is bound, ownership follows its blueprint input.
+    """
+    automation_entity_id = config.automation_entity_id
+    if not automation_entity_id:
+        return True
+    raw = async_get_automation_raw_config(hass, automation_entity_id)
+    if raw is None:
+        return False
+    use_blueprint = raw.get(CONF_USE_BLUEPRINT) or raw.get("use_blueprint")
+    if not isinstance(use_blueprint, dict):
+        return False
+    inputs = use_blueprint.get("input")
+    if not isinstance(inputs, dict):
+        return False
+    return _as_bool(inputs.get(BLUEPRINT_INPUT_OWNS_DIAL), False)
 
 
 @callback

@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/howels/ha-abstract-thermostats/contract/room-schedules-v1.schema.json",
+  "title": "Abstract Thermostats room schedules v1",
+  "type": "object",
+  "required": ["schedules"],
+  "additionalProperties": true,
+  "properties": {
+    "hold_until": {
+      "type": ["string", "null"],
+      "description": "ISO-8601 expiry for manual hold while a schedule remains active"
+    },
+    "schedules": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/schedule" }
+    }
+  },
+  "$defs": {
+    "schedule": {
+      "type": "object",
+      "required": ["id", "name", "active", "entries"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "active": { "type": "boolean" },
+        "entries": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/entry" }
+        }
+      }
+    },
+    "entry": {
+      "type": "object",
+      "required": ["time", "mode"],
+      "additionalProperties": false,
+      "properties": {
+        "time": {
+          "type": "string",
+          "pattern": "^([01]?\\d|2[0-3]):[0-5]\\d$"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["off", "heat", "cool", "heat_cool"]
+        },
+        "setpoint": {
+          "type": "number",
+          "minimum": 4,
+          "maximum": 35
+        }
+      }
+    }
+  }
+}
