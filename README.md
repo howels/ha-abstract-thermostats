@@ -31,10 +31,7 @@ Invalid service writes raise `ServiceValidationError` with field paths. Storage 
 
 ### Schedule card
 
-1. After the integration loads, add a Lovelace resource:
-   - URL: `/abstract_thermostats/schedule-card.js`
-   - Type: JavaScript module
-2. Add a card:
+The integration serves and auto-loads `/abstract_thermostats/schedule-card.js` (no manual Lovelace resource). After updating, hard-refresh the browser once. Add a card:
 
 ```yaml
 type: custom:abstract-thermostats-schedule-card
