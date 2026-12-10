@@ -8,8 +8,10 @@ import logging
 from typing import Any
 
 from homeassistant.components.climate import (
+    ATTR_HVAC_MODE,
     ATTR_TEMPERATURE,
     DOMAIN as CLIMATE_DOMAIN,
+    SERVICE_SET_HVAC_MODE,
     SERVICE_SET_TEMPERATURE,
 )
 from homeassistant.config_entries import ConfigEntry
@@ -27,15 +29,23 @@ from homeassistant.helpers.event import async_call_later, async_track_time_inter
 
 from .blueprint import ThermostatBlueprintConfig, integration_owns_dial
 from .const import (
+    ATTR_AREA_ID,
     DOMAIN,
     EVENT_THERMOSTAT_ROOMS_REQUEST,
+    EVENT_THERMOSTAT_ROOM_MODE,
+    EVENT_THERMOSTAT_ROOM_SCHEDULE,
     EVENT_THERMOSTAT_ROOM_SET,
     MAX_TEMP,
     MIN_TEMP,
+    SERVICE_SET_ACTIVE_SCHEDULE,
     UPDATE_INTERVAL_SECONDS,
 )
 from .helpers import async_persist_room_target
-from .schedule_services import SIGNAL_SCHEDULES_UPDATED
+from .schedule_services import (
+    ATTR_CONFIG_ENTRY_ID,
+    ATTR_SCHEDULE_ID,
+    SIGNAL_SCHEDULES_UPDATED,
+)
 from .set_rooms import (
     build_set_rooms_payload,
     esphome_service_suffix,
@@ -45,6 +55,7 @@ from .set_rooms import (
 _LOGGER = logging.getLogger(__name__)
 
 _PUSH_DEBOUNCE = timedelta(seconds=1)
+_ROOM_MODES = frozenset({"off", "heat", "cool", "heat_cool"})
 
 
 def resolve_thermostat_node_name(
@@ -103,6 +114,14 @@ class ThermostatHubCoordinator:
         """Register bus listeners and periodic refresh."""
         self._unsubs.append(
             self.hass.bus.async_listen(EVENT_THERMOSTAT_ROOM_SET, self._async_dial_set)
+        )
+        self._unsubs.append(
+            self.hass.bus.async_listen(EVENT_THERMOSTAT_ROOM_MODE, self._async_dial_mode)
+        )
+        self._unsubs.append(
+            self.hass.bus.async_listen(
+                EVENT_THERMOSTAT_ROOM_SCHEDULE, self._async_dial_schedule
+            )
         )
         self._unsubs.append(
             self.hass.bus.async_listen(
@@ -168,6 +187,37 @@ class ThermostatHubCoordinator:
             self.hass,
             self._async_handle_dial_set(str(area_id), temperature),
             f"{DOMAIN}_dial_set_{area_id}",
+        )
+
+    @callback
+    def _async_dial_mode(self, event: Event) -> None:
+        if not self._owns_dial() or not self._event_matches_node(event):
+            return
+        data = event.data or {}
+        area_id = data.get("room")
+        mode = str(data.get("hvac_mode") or "")
+        if area_id not in self._room_ids or mode not in _ROOM_MODES:
+            return
+        self._entry.async_create_task(
+            self.hass,
+            self._async_handle_dial_mode(str(area_id), mode),
+            f"{DOMAIN}_dial_mode_{area_id}",
+        )
+
+    @callback
+    def _async_dial_schedule(self, event: Event) -> None:
+        if not self._owns_dial() or not self._event_matches_node(event):
+            return
+        data = event.data or {}
+        area_id = data.get("room")
+        if area_id not in self._room_ids:
+            return
+        schedule_id = data.get("schedule_id")
+        schedule_text = "" if schedule_id is None else str(schedule_id).strip()
+        self._entry.async_create_task(
+            self.hass,
+            self._async_handle_dial_schedule(str(area_id), schedule_text),
+            f"{DOMAIN}_dial_schedule_{area_id}",
         )
 
     @callback
@@ -251,6 +301,48 @@ class ThermostatHubCoordinator:
         await self._async_push_set_rooms(
             dial_overrides={area_id: temperature},
         )
+
+    async def _async_handle_dial_mode(self, area_id: str, mode: str) -> None:
+        climate_entity = room_climate_entity_id(
+            self.hass, self._entry.entry_id, area_id
+        )
+        if climate_entity is None:
+            return
+        try:
+            await self.hass.services.async_call(
+                CLIMATE_DOMAIN,
+                SERVICE_SET_HVAC_MODE,
+                {ATTR_ENTITY_ID: climate_entity, ATTR_HVAC_MODE: mode},
+                blocking=True,
+            )
+        except HomeAssistantError:
+            _LOGGER.debug(
+                "Dial mode could not update climate %s for %s",
+                climate_entity,
+                area_id,
+                exc_info=True,
+            )
+            await self._async_push_set_rooms()
+
+    async def _async_handle_dial_schedule(self, area_id: str, schedule_id: str) -> None:
+        try:
+            await self.hass.services.async_call(
+                DOMAIN,
+                SERVICE_SET_ACTIVE_SCHEDULE,
+                {
+                    ATTR_AREA_ID: area_id,
+                    ATTR_CONFIG_ENTRY_ID: self._entry.entry_id,
+                    ATTR_SCHEDULE_ID: schedule_id,
+                },
+                blocking=True,
+            )
+        except HomeAssistantError:
+            _LOGGER.debug(
+                "Dial schedule could not update area %s",
+                area_id,
+                exc_info=True,
+            )
+            await self._async_push_set_rooms()
 
     async def _async_push_set_rooms(
         self,

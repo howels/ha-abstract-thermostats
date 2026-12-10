@@ -50,6 +50,8 @@ BLUEPRINT_PATH_SUFFIX: Final = "thermostat_rooms.yaml"
 AUTOMATION_DOMAIN: Final = "automation"
 EVENT_THERMOSTAT_ROOM_SET: Final = "esphome.thermostat_room_set"
 EVENT_THERMOSTAT_ROOMS_REQUEST: Final = "esphome.thermostat_rooms_request"
+EVENT_THERMOSTAT_ROOM_MODE: Final = "esphome.thermostat_room_mode"
+EVENT_THERMOSTAT_ROOM_SCHEDULE: Final = "esphome.thermostat_room_schedule"
 
 # Attribute keys rendered as entity links in Home Assistant more-info.
 ATTR_AREA_ID: Final = "area_id"

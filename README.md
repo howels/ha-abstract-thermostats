@@ -25,7 +25,7 @@ HVAC mode (Off / Heat / Cool / Heat/Cool) mirrors the central heating climate th
 
 Free-form daily schedules are stored in Home Assistant `.storage` (`abstract_thermostats.schedules`), not on the ESPHome `room_targets` text entity (that entity remains the short `area=21.0;…` setpoint map). Wire formats and the schedule JSON shape are documented under [`contract/`](contract/).
 
-Each room may have several named schedules; at most one is active. An entry is a time, a mode (`heat` / `cool` / `heat_cool` / `off`), and a setpoint (omitted when off). The integration applies the current entry every minute, on startup, and when schedules change. Manual dial or climate changes while a schedule is active hold until the next entry (hold is persisted); deactivate a schedule in the card for lasting manual control.
+Each room may have several named schedules; at most one is active. An entry is a time, a mode (`heat` / `cool` / `heat_cool` / `off`), and a setpoint (omitted when off). The integration applies the current entry every minute, on startup, and when schedules change. Manual dial or climate changes while a schedule is active hold until the next entry (hold is persisted). Choosing that schedule again on the dial clears the hold and resumes it. Clear schedule on the dial, or deactivate the schedule in the card, leaves the room on manual control.
 
 Invalid service writes raise `ServiceValidationError` with field paths. Storage load coerces bad rows and surfaces `schedule_status` / `schedule_issues` on the room climate without unloading the integration. Room climate attributes also expose `schedules`, `active_schedule_id`, `active_schedule_name`, and `schedule_hold_until`. Services: `set_room_schedules`, `upsert_schedule`, `remove_schedule`, `set_active_schedule`.
 
@@ -55,7 +55,7 @@ Then in **Settings → Dashboards → Resources** add:
 
 Bump `?v=` when the browser caches an old file. Remove that resource once a released build auto-loads the card.
 
-The card lists abstract room climates, creates and renames schedules, edits entries on a 24-hour setpoint graph (heat / cool / heat-cool / off), and can disable or delete a schedule. The ESPHome dial continues to show the effective target via `set_rooms`; it does not edit schedule JSON.
+The card lists abstract room climates, creates and renames schedules, edits entries on a 24-hour setpoint graph (heat / cool / heat-cool / off), and can disable or delete a schedule. The ESPHome dial shows Manual or Schedule control and can select a room mode or an active schedule. It does not edit schedule JSON. `esphome.thermostat_room_mode` sets the room climate mode. `esphome.thermostat_room_schedule` calls `set_active_schedule` for that area; an empty `schedule_id` clears it, and selecting the current schedule clears a hold.
 
 ## Device sensors
 

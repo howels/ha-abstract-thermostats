@@ -26,7 +26,10 @@ from .const import (
 )
 from .helpers import read_room_target
 from .members import aggregate_hvac_action, attr_float, discover_room_members, is_off
-from .wire_format import SetRoomsRecord, format_set_rooms
+from .schedules import async_get_schedule_store
+from .wire_format import SetRoomsRecord, format_schedule_list, format_set_rooms
+
+_WIRE_MODES = frozenset({"off", "heat", "cool", "heat_cool"})
 
 
 def room_climate_entity_id(
@@ -72,21 +75,34 @@ def _climate_schedule_fields(
     config: ThermostatBlueprintConfig,
     area_id: str,
     entry_id: str,
-) -> tuple[str, str | None, float | None]:
-    """Return schedule name, hold-until iso string, and climate target when relevant."""
+) -> tuple[str, str | None, float | None, str]:
+    """Return schedule name, hold-until, climate target, and HVAC mode."""
     entity_id = room_climate_entity_id(hass, entry_id, area_id)
     if entity_id is None:
-        return "", None, None
+        return "", None, None, ""
     state = hass.states.get(entity_id)
     if state is None:
-        return "", None, None
+        return "", None, None, ""
     if state.attributes.get(ATTR_AUTOMATION_ENTITY_ID) != config.automation_entity_id:
-        return "", None, None
+        return "", None, None, ""
     schedule_name = str(state.attributes.get(ATTR_ACTIVE_SCHEDULE_NAME) or "").strip()
     hold_until = state.attributes.get(ATTR_SCHEDULE_HOLD_UNTIL)
     hold_text = str(hold_until).strip() if hold_until else None
     climate_target = attr_float(hass, entity_id, ATTR_TEMPERATURE)
-    return schedule_name, hold_text or None, climate_target
+    mode = state.state if state.state in _WIRE_MODES else ""
+    return schedule_name, hold_text or None, climate_target, mode
+
+
+def _schedule_list_field(hass: HomeAssistant, entry_id: str, area_id: str) -> str:
+    """Encode this room's schedules for the dial menu."""
+    store = async_get_schedule_store(hass)
+    if store is None:
+        return ""
+    items = store.room_schedules(entry_id, area_id)
+    selectable = [item for item in items if item.entries]
+    return format_schedule_list(
+        [(item.id, item.name, item.active) for item in selectable]
+    )
 
 
 def build_set_rooms_records(
@@ -152,13 +168,14 @@ def _record_for_room(
     else:
         target = None
 
-    schedule_name, hold_until, climate_target = _climate_schedule_fields(
+    schedule_name, hold_until, climate_target, mode = _climate_schedule_fields(
         hass, config, room.area_id, entry_id
     )
     schedule_field = ""
-    if schedule_name and not hold_until and climate_target is not None:
-        target = round(climate_target, 1)
+    if schedule_name and not hold_until:
         schedule_field = schedule_name
+        if climate_target is not None:
+            target = round(climate_target, 1)
 
     display = async_room_display_name(hass, room)
     return SetRoomsRecord(
@@ -169,6 +186,9 @@ def _record_for_room(
         action=_wire_action(hass, members),
         icon=room.icon or "",
         schedule=schedule_field,
+        mode=mode,
+        hold="1" if hold_until else "",
+        schedules=_schedule_list_field(hass, entry_id, room.area_id),
     )
 
 

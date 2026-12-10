@@ -11,5 +11,5 @@
   "issue_tracker": "https://github.com/howels/ha-abstract-thermostats/issues",
   "loggers": ["custom_components.abstract_thermostats"],
   "requirements": [],
-  "version": "0.6.0"
+  "version": "0.7.0"
 }

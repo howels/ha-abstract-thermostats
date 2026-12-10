@@ -75,6 +75,7 @@ resolve_entry_at = schedules.resolve_entry_at
 validate_room_schedules = schema.validate_room_schedules
 validate_schedule_entry = schema.validate_schedule_entry
 as_bool = schema.as_bool
+format_schedule_list = wire.format_schedule_list
 sanitize_pipe_semicolon = wire.sanitize_pipe_semicolon
 room_targets_key_ok = wire.room_targets_key_ok
 SetRoomsRecord = wire.SetRoomsRecord
@@ -225,8 +226,48 @@ class WireFormatTests(unittest.TestCase):
         )
         self.assertEqual(
             payload,
-            "v1;bedroom|Bedroom|||off||",
+            "v1;bedroom|Bedroom|||off|||||",
         )
+
+    def test_format_set_rooms_appends_mode_hold_and_schedules(self):
+        payload = format_set_rooms(
+            [
+                SetRoomsRecord(
+                    area_id="bedroom",
+                    name="Bedroom",
+                    temperature=19.4,
+                    target=19.0,
+                    action="idle",
+                    icon="bed",
+                    schedule="Heating",
+                    mode="heat",
+                    hold="",
+                    schedules="*heat1~Heating,away~Away",
+                )
+            ]
+        )
+        self.assertEqual(
+            payload,
+            "v1;bedroom|Bedroom|19.4|19.0|idle|bed|Heating|heat||*heat1~Heating,away~Away",
+        )
+
+    def test_format_schedule_list_marks_active_and_strips_separators(self):
+        self.assertEqual(
+            format_schedule_list(
+                [("abc", "Weekday", False), ("def", "Heating", True)]
+            ),
+            "abc~Weekday,*def~Heating",
+        )
+        encoded = format_schedule_list([("a|b", "Hot, Cold", True)])
+        self.assertEqual(encoded, "*a b~Hot Cold")
+        self.assertNotIn("|", encoded)
+        self.assertNotIn(",", encoded)
+
+    def test_format_schedule_list_marks_omitted_past_the_ring(self):
+        items = [(str(i), f"Schedule {i}", i == 0) for i in range(8)]
+        encoded = format_schedule_list(items)
+        self.assertTrue(encoded.endswith(",+2"))
+        self.assertEqual(encoded.split(",+")[0].count(","), 5)
 
     def test_sanitize_strips_separators_and_truncates(self):
         text = sanitize_pipe_semicolon("Week|day;name", max_len=10)
