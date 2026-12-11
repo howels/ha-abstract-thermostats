@@ -20,7 +20,7 @@
       },
       "thermostat_device": {
         "title": "ESPHome thermostat",
-        "description": "Select the howels thermostat device. Add rooms and policy afterwards under integration options.",
+        "description": "Select the master howels thermostat. Add rooms under Configure. Extra screens are added under Configure, Screens.",
         "data": {
           "thermostat_device_id": "Thermostat device"
         }
@@ -39,7 +39,7 @@
     "step": {
       "init": {
         "title": "Abstract Thermostats",
-        "description": "Edit rooms or policy for {title}, then reload the integration."
+        "description": "Edit rooms, policy, or screens for {title}, then reload the integration."
       },
       "rooms": {
         "title": "Rooms",
@@ -47,7 +47,20 @@
       },
       "policy": {
         "title": "Policy and weather",
-        "description": "Central heating limits, AC behaviour, runaway guard, and outdoor weather sources for the ESPHome dial."
+        "description": "Central heating limits, AC behaviour, runaway guard, and outdoor weather sources for every linked screen."
+      },
+      "screens": {
+        "title": "Screens",
+        "description": "Every selected howels thermostat shares this entry's rooms and control loop. The stored master stays the master while it remains selected.",
+        "data": {
+          "dial_devices": "Thermostat screens"
+        },
+        "data_description": {
+          "dial_devices": "Dial changes from any selected screen update the same rooms. Each screen receives the same room list, controller name, and weather."
+        },
+        "error": {
+          "need_dial": "Select at least one thermostat screen."
+        }
       }
     }
   },

@@ -237,11 +237,14 @@ def integration_owns_dial(
 ) -> bool:
     """Return whether this integration should drive dial events and set_rooms.
 
-    Pure integration entries (no bound automation) always own the dial. When a
-    thermostat_rooms automation is bound, ownership follows its blueprint input.
+    A missing or disabled automation does not own the dial. When the bound
+    automation is on, ownership follows its blueprint input.
     """
     automation_entity_id = config.automation_entity_id
     if not automation_entity_id:
+        return True
+    state = hass.states.get(automation_entity_id)
+    if state is None or state.state != "on":
         return True
     raw = async_get_automation_raw_config(hass, automation_entity_id)
     if raw is None:

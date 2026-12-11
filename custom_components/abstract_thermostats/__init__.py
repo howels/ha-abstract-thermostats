@@ -98,7 +98,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await async_setup_frontend(hass)
 
     automation_entity_id = entry.data.get(CONF_AUTOMATION_ENTITY_ID)
-    if automation_entity_id:
+    automation_state = (
+        hass.states.get(automation_entity_id) if automation_entity_id else None
+    )
+    if (
+        automation_entity_id
+        and automation_state is not None
+        and automation_state.state == "on"
+    ):
         try:
             await async_populate_room_selectors(hass, automation_entity_id)
         except Exception as err:

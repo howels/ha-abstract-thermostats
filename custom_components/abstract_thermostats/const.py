@@ -11,6 +11,7 @@ PLATFORMS: Final = [Platform.TEXT, Platform.CLIMATE, Platform.SENSOR]
 
 CONF_AUTOMATION_ENTITY_ID: Final = "automation_entity_id"
 CONF_THERMOSTAT_DEVICE_ID: Final = "thermostat_device_id"
+CONF_EXTRA_DIAL_DEVICE_IDS: Final = "extra_dial_device_ids"
 CONF_ROOMS: Final = "rooms"
 CONF_CENTRAL_CLIMATE: Final = "central_climate"
 CONF_EXCLUDE_LABEL: Final = "exclude_label"

@@ -4,7 +4,7 @@ Home Assistant custom integration that owns the rotary thermostat hub: configura
 
 Modes match the rotary thermostat menu: **Off**, **Heat**, **Cool**, **Heat/Cool**.
 
-**Hub device** (one per config entry) owns `text.*_room_targets` and is parent of each room climate. Schedules and targets share `.storage/abstract_thermostats`. The coordinator pushes `set_rooms` to the dial. Enable **Abstract Thermostats owns dial** on the companion automation so the blueprint stops duplicating that work (weather stays on the automation for now).
+**Hub device** (one per config entry) owns `text.*_room_targets` and is parent of each room climate. Schedules and targets share `.storage/abstract_thermostats`. The coordinator pushes `set_rooms`, `set_controller`, and `set_weather` to the master dial and to every extra screen on that entry. A disabled thermostat_rooms automation is ignored. If that automation stays enabled, set **Abstract Thermostats owns dial** so the blueprint does not command the same rooms.
 
 ## Behaviour
 
@@ -99,10 +99,11 @@ Entity-id attributes render as links in the more-info dialog.
 1. Copy `custom_components/abstract_thermostats` into Home Assistant `config/custom_components/`, or add this repository in HACS as a custom integration.
 2. Restart Home Assistant.
 3. Settings → Devices & services → Add integration → **Abstract Thermostats**.
-4. Import from an existing thermostat_rooms automation, or select the ESPHome thermostat device and configure rooms in **Configure**.
-5. Re-import the thermostat_rooms blueprint, enable **Abstract Thermostats owns dial**, and reload the automation.
+4. Import from an existing thermostat_rooms automation, or select the master ESPHome thermostat and configure rooms in **Configure**.
+5. Open **Configure** → **Screens** and select every extra howels thermostat. They share this entry. Do not add a second Abstract Thermostats entry for the same rooms.
+6. Leave the thermostat_rooms automation disabled. If it stays enabled, re-import the blueprint, enable **Abstract Thermostats owns dial**, and reload the automation.
 
-Edit rooms and policy under the integration options (not the automation). Wire contracts live in [`contract/`](contract/).
+Edit rooms, policy, and screens under the integration options. Wire contracts live in [`contract/`](contract/).
 
 ## Startup
 
@@ -113,4 +114,5 @@ The integration is a **hub**: one config entry creates one climate device per ro
 ## Requirements
 
 - Home Assistant 2025.1 or newer
-- A loaded automation from the `thermostat_rooms.yaml` blueprint (path ending in that filename)
+- One howels thermostat ESPHome device as the master dial. Extra screens of the same project attach to that config entry under **Configure** → **Screens**.
+- A thermostat_rooms automation is optional. A disabled automation does not drive the dials. An enabled automation still needs **Abstract Thermostats owns dial** so it does not command the same rooms.

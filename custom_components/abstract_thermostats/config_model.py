@@ -12,6 +12,7 @@ from .const import (
     CONF_AUTOMATION_ENTITY_ID,
     CONF_CENTRAL_CLIMATE,
     CONF_EXCLUDE_LABEL,
+    CONF_EXTRA_DIAL_DEVICE_IDS,
     CONF_FEELS_LIKE,
     CONF_LIMIT_TRVS_TO_CENTRAL,
     CONF_OUTDOOR_HUMIDITY,
@@ -114,6 +115,7 @@ class ThermostatConfig:
     feels_like: str
     automation_entity_id: str | None = None
     blueprint_path: str | None = None
+    extra_dial_device_ids: tuple[str, ...] = ()
 
 
 def default_policy_fields() -> dict[str, Any]:
@@ -203,6 +205,7 @@ def config_to_entry_data(config: ThermostatConfig) -> dict[str, Any]:
     data[CONF_FEELS_LIKE] = config.feels_like
     if config.thermostat_device_id:
         data[CONF_THERMOSTAT_DEVICE_ID] = config.thermostat_device_id
+    data[CONF_EXTRA_DIAL_DEVICE_IDS] = list(config.extra_dial_device_ids)
     if config.automation_entity_id:
         data[CONF_AUTOMATION_ENTITY_ID] = config.automation_entity_id
     return data
@@ -243,6 +246,7 @@ def config_from_entry_data(data: dict[str, Any]) -> ThermostatConfig:
             policy[CONF_RUNAWAY_GUARD_TOLERANCE],
         ),
         thermostat_device_id=as_str(data.get(CONF_THERMOSTAT_DEVICE_ID)) or None,
+        extra_dial_device_ids=as_entity_ids(data.get(CONF_EXTRA_DIAL_DEVICE_IDS)),
         weather_entity=as_str(data.get(CONF_WEATHER_ENTITY)),
         outdoor_temperature=as_str(data.get(CONF_OUTDOOR_TEMPERATURE)),
         outdoor_humidity=as_str(data.get(CONF_OUTDOOR_HUMIDITY)),
@@ -255,3 +259,35 @@ def entry_has_stored_rooms(data: dict[str, Any]) -> bool:
     """Return True when entry.data already carries a rooms list (v2)."""
     raw = data.get(CONF_ROOMS)
     return isinstance(raw, list)
+
+
+def dial_device_ids(config: ThermostatConfig) -> tuple[str, ...]:
+    """Master dial first, then extra screens, with duplicates removed."""
+    ids: list[str] = []
+    if config.thermostat_device_id:
+        ids.append(config.thermostat_device_id)
+    for device_id in config.extra_dial_device_ids:
+        if device_id and device_id not in ids:
+            ids.append(device_id)
+    return tuple(ids)
+
+
+def split_dial_selection(
+    selected: tuple[str, ...] | list[str],
+    *,
+    current_primary: str | None,
+) -> tuple[str | None, tuple[str, ...]]:
+    """Keep the current master when it stays selected; otherwise use the first id."""
+    ordered: list[str] = []
+    for device_id in selected:
+        text = as_str(device_id)
+        if text and text not in ordered:
+            ordered.append(text)
+    if not ordered:
+        return current_primary, ()
+    if current_primary and current_primary in ordered:
+        primary = current_primary
+    else:
+        primary = ordered[0]
+    extras = tuple(device_id for device_id in ordered if device_id != primary)
+    return primary, extras

@@ -28,6 +28,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 
 from .blueprint import ThermostatBlueprintConfig, integration_owns_dial
+from .config_model import dial_device_ids
 from .const import (
     ATTR_AREA_ID,
     DOMAIN,
@@ -51,6 +52,7 @@ from .set_rooms import (
     esphome_service_suffix,
     room_climate_entity_id,
 )
+from .weather import async_weather_payload
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -97,8 +99,14 @@ class ThermostatHubCoordinator:
         self._unsubs: list[Callable[[], None]] = []
         self._debounce_unsub: Callable[[], None] | None = None
 
-    def _node_name(self) -> str:
-        return resolve_thermostat_node_name(self.hass, self._config.thermostat_device_id)
+    def _dial_node_names(self) -> list[str]:
+        """Node names for the master dial and every extra screen."""
+        names: list[str] = []
+        for device_id in dial_device_ids(self._config):
+            name = resolve_thermostat_node_name(self.hass, device_id)
+            if name and name not in names:
+                names.append(name)
+        return names
 
     def _owns_dial(self) -> bool:
         return integration_owns_dial(self.hass, self._config)
@@ -159,14 +167,14 @@ class ThermostatHubCoordinator:
         self._unsubs.clear()
 
     def _event_matches_node(self, event: Event) -> bool:
-        node_name = self._node_name()
-        if not node_name:
+        names = self._dial_node_names()
+        if not names:
             return False
         data = event.data or {}
         node = data.get("node")
         if node is None:
             return False
-        return str(node) == node_name
+        return str(node) in names
 
     @callback
     def _async_dial_set(self, event: Event) -> None:
@@ -351,8 +359,8 @@ class ThermostatHubCoordinator:
     ) -> None:
         if not self._owns_dial():
             return
-        node_name = self._node_name()
-        if not node_name:
+        node_names = self._dial_node_names()
+        if not node_names:
             return
         payload = build_set_rooms_payload(
             self.hass,
@@ -360,22 +368,37 @@ class ThermostatHubCoordinator:
             self._config,
             dial_overrides=dial_overrides,
         )
-        suffix = esphome_service_suffix(node_name)
         controller_name = (self._entry.title or "Abstract Thermostats").strip()
-        for service, data in (
-            (f"{suffix}_set_rooms", {"data": payload}),
-            (f"{suffix}_set_controller", {"name": controller_name}),
-        ):
-            try:
-                await self.hass.services.async_call(
-                    "esphome",
-                    service,
-                    data,
-                    blocking=False,
-                )
-            except HomeAssistantError:
-                _LOGGER.debug(
-                    "ESPHome service esphome.%s failed (device offline?)",
-                    service,
-                    exc_info=True,
-                )
+        weather_task = self.hass.async_create_task(
+            async_weather_payload(self.hass, self._config)
+        )
+        for node_name in node_names:
+            suffix = esphome_service_suffix(node_name)
+            await self._async_esphome_call(f"{suffix}_set_rooms", {"data": payload})
+            await self._async_esphome_call(
+                f"{suffix}_set_controller", {"name": controller_name}
+            )
+        try:
+            weather = await weather_task
+        except HomeAssistantError:
+            _LOGGER.debug("Weather payload failed", exc_info=True)
+            weather = "w1;"
+        for node_name in node_names:
+            suffix = esphome_service_suffix(node_name)
+            await self._async_esphome_call(f"{suffix}_set_weather", {"data": weather})
+
+    async def _async_esphome_call(self, service: str, data: dict[str, Any]) -> None:
+        """Call one ESPHome action. An offline dial must not stop the others."""
+        try:
+            await self.hass.services.async_call(
+                "esphome",
+                service,
+                data,
+                blocking=False,
+            )
+        except HomeAssistantError:
+            _LOGGER.debug(
+                "ESPHome service esphome.%s failed (device offline?)",
+                service,
+                exc_info=True,
+            )

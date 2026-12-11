@@ -18,10 +18,13 @@ from homeassistant.helpers import device_registry as dr, selector
 
 from .blueprint import async_read_blueprint_config
 from .config_model import (
+    as_entity_ids,
+    as_str,
     config_to_entry_data,
     default_policy_fields,
     rooms_from_entry,
     room_to_dict,
+    split_dial_selection,
 )
 from .const import (
     AC_POLICY_ADJUST_RUNNING,
@@ -33,6 +36,7 @@ from .const import (
     CONF_AUTOMATION_ENTITY_ID,
     CONF_CENTRAL_CLIMATE,
     CONF_EXCLUDE_LABEL,
+    CONF_EXTRA_DIAL_DEVICE_IDS,
     CONF_FEELS_LIKE,
     CONF_LIMIT_TRVS_TO_CENTRAL,
     CONF_OUTDOOR_HUMIDITY,
@@ -55,6 +59,7 @@ _LOGGER = logging.getLogger(__name__)
 CONF_SOURCE = "source"
 SOURCE_IMPORT_AUTOMATION = "import_automation"
 SOURCE_THERMOSTAT_DEVICE = "thermostat_device"
+_DIAL_DEVICES = "dial_devices"
 
 _MENU_SCHEMA = vol.Schema(
     {
@@ -385,6 +390,8 @@ class AbstractThermostatsOptionsFlow(OptionsFlowWithReload):
                 return await self.async_step_rooms()
             if step == "policy":
                 return await self.async_step_policy()
+            if step == "screens":
+                return await self.async_step_screens()
             return self.async_create_entry(title="", data={})
 
         return self.async_show_form(
@@ -399,6 +406,9 @@ class AbstractThermostatsOptionsFlow(OptionsFlowWithReload):
                                 ),
                                 selector.SelectOptionDict(
                                     value="policy", label="Policy and weather"
+                                ),
+                                selector.SelectOptionDict(
+                                    value="screens", label="Screens"
                                 ),
                                 selector.SelectOptionDict(
                                     value="done", label="Reload integration"
@@ -481,3 +491,60 @@ class AbstractThermostatsOptionsFlow(OptionsFlowWithReload):
             step_id="policy",
             data_schema=_policy_schema(data),
         )
+
+    async def async_step_screens(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Attach extra howels.thermostat screens to this entry."""
+        data = dict(self.config_entry.data)
+        primary = as_str(data.get(CONF_THERMOSTAT_DEVICE_ID)) or None
+        current: list[str] = []
+        if primary:
+            current.append(primary)
+        for device_id in as_entity_ids(data.get(CONF_EXTRA_DIAL_DEVICE_IDS)):
+            if device_id not in current:
+                current.append(device_id)
+
+        if user_input is not None:
+            selected = as_entity_ids(user_input.get(_DIAL_DEVICES))
+            if not selected:
+                return self.async_show_form(
+                    step_id="screens",
+                    data_schema=_screens_schema(current),
+                    errors={"base": "need_dial"},
+                )
+            new_primary, extras = split_dial_selection(
+                selected, current_primary=primary
+            )
+            new_data = {
+                **data,
+                CONF_EXTRA_DIAL_DEVICE_IDS: list(extras),
+            }
+            if new_primary:
+                new_data[CONF_THERMOSTAT_DEVICE_ID] = new_primary
+            self.hass.config_entries.async_update_entry(
+                self.config_entry, data=new_data
+            )
+            await self.hass.config_entries.async_reload(self.config_entry.entry_id)
+            return self.async_create_entry(title="", data={})
+
+        return self.async_show_form(
+            step_id="screens",
+            data_schema=_screens_schema(current),
+        )
+
+
+def _screens_schema(device_ids: list[str]) -> vol.Schema:
+    """Multi-select of howels.thermostat devices that share this entry."""
+    return vol.Schema(
+        {
+            vol.Required(_DIAL_DEVICES, default=device_ids): selector.DeviceSelector(
+                selector.DeviceSelectorConfig(
+                    integration="esphome",
+                    manufacturer="howels",
+                    model="thermostat",
+                    multiple=True,
+                )
+            )
+        }
+    )
