@@ -57,11 +57,11 @@
         },
         "data_description": {
           "dial_devices": "Dial changes from any selected screen update the same rooms. Each screen receives the same room list, controller name, and weather."
-        },
-        "error": {
-          "need_dial": "Select at least one thermostat screen."
         }
       }
+    },
+    "error": {
+      "need_dial": "Select at least one thermostat screen."
     }
   },
   "services": {
