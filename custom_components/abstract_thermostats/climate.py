@@ -3,18 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 import logging
 from typing import Any
 
 from homeassistant.components.climate import (
     ATTR_HVAC_MODE,
-    DOMAIN as CLIMATE_DOMAIN,
     ClimateEntity,
     ClimateEntityFeature,
     HVACAction,
     HVACMode,
-    SERVICE_SET_HVAC_MODE,
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
@@ -81,6 +79,7 @@ from .const import (
     TEMP_STEP,
     UPDATE_INTERVAL_SECONDS,
 )
+from .control_logic import observe_central_command
 from .controller import async_apply_room_control
 from .helpers import (
     async_persist_room_target,
@@ -88,14 +87,10 @@ from .helpers import (
     room_targets_entity_id,
     tracked_member_entity_ids,
 )
-from .members import (
-    aggregate_hvac_action,
-    discover_room_members,
-    supports_mode,
-)
+from .members import aggregate_hvac_action, discover_room_members
 from .models import ControlResult, RoomMembers, SetpointAction
 from .schedule_services import SIGNAL_SCHEDULES_UPDATED
-from .schedules import active_schedule, async_get_schedule_store
+from .schedules import active_schedule, async_get_schedule_store, next_entry_boundary
 
 SUPPORTED_HVAC_MODES = [
     HVACMode.OFF,
@@ -525,23 +520,6 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         self._attr_hvac_mode = mode
         return True
 
-    async def _async_push_mode_to_central(self, mode: HVACMode) -> None:
-        """Write the room mode back to the central climate so the dial stays aligned."""
-        central = self._config.central_climate
-        if not central or self._syncing_from_central:
-            return
-        state = self.hass.states.get(central)
-        if state is None or state.state == mode:
-            return
-        if not supports_mode(self.hass, central, mode):
-            return
-        await self.hass.services.async_call(
-            CLIMATE_DOMAIN,
-            SERVICE_SET_HVAC_MODE,
-            {ATTR_ENTITY_ID: central, "hvac_mode": mode},
-            blocking=False,
-        )
-
     async def _async_central_mode_changed(self) -> None:
         """Apply room control after absorbing a central/ESPHome mode change."""
         if self._schedule_owns_mode():
@@ -569,12 +547,66 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         finally:
             self._syncing_from_central = False
 
+    def _central_setpoint(self, state: State | None) -> float | None:
+        if state is None:
+            return None
+        try:
+            raw = state.attributes.get(ATTR_TEMPERATURE)
+            return float(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    def _next_central_hold_boundary(self) -> datetime | None:
+        """Earliest next schedule entry across the rooms on this entry."""
+        store = async_get_schedule_store(self.hass)
+        if store is None:
+            return None
+        now = dt_util.now()
+        boundaries = []
+        for room in self._config.rooms:
+            schedule = active_schedule(
+                store.room_schedules(self._entry.entry_id, room.area_id)
+            )
+            if schedule is None:
+                continue
+            boundary = next_entry_boundary(schedule.entries, now)
+            if boundary is not None:
+                boundaries.append(boundary)
+        if not boundaries:
+            return None
+        return min(boundaries)
+
+    def _observe_central(self, new_state: State, old_state: State | None) -> str:
+        bucket = self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id)
+        if not isinstance(bucket, dict):
+            return "ignore"
+        control = bucket.setdefault("central_control", {})
+        return observe_central_command(
+            control,
+            mode=str(new_state.state),
+            setpoint=self._central_setpoint(new_state),
+            old_mode=str(old_state.state) if old_state is not None else None,
+            old_setpoint=self._central_setpoint(old_state),
+            next_boundary=self._next_central_hold_boundary(),
+        )
+
     @callback
     def _async_member_changed(self, event: Event) -> None:
+        entity_id = event.data.get(ATTR_ENTITY_ID)
+        central_kind = "ignore"
+        if entity_id == self._config.central_climate:
+            new_state = event.data.get("new_state")
+            if new_state is not None:
+                central_kind = self._observe_central(
+                    new_state, event.data.get("old_state")
+                )
         if self._applying or self._syncing_from_central:
             return
-        entity_id = event.data.get(ATTR_ENTITY_ID)
         if entity_id == self._config.central_climate:
+            # Demand control writes the boiler itself. Only a dial or other
+            # outside change is copied onto the room.
+            if central_kind != "manual":
+                return
             self._entry.async_create_task(
                 self.hass,
                 self._async_central_mode_changed(),
@@ -664,8 +696,6 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         self._attr_native_target_temperature = temperature
         if self._attr_hvac_mode == HVACMode.OFF:
             self._attr_hvac_mode = HVACMode.HEAT_COOL
-            if not self._schedule_owns_mode():
-                await self._async_push_mode_to_central(HVACMode.HEAT_COOL)
         await self._async_apply()
 
     async def _async_apply(self) -> None:
@@ -684,6 +714,7 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
                 self._config,
                 mode=self._attr_hvac_mode or HVACMode.OFF,
                 requested=float(self._attr_native_target_temperature),
+                entry_id=self._entry.entry_id,
             )
             self._apply_result(result)
             self.async_write_ha_state()
@@ -696,13 +727,11 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
             self._applying = False
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
-        """Set Off, Heat, Cool, or Heat/Cool and mirror onto the central climate."""
+        """Set Off, Heat, Cool, or Heat/Cool for this room."""
         if hvac_mode not in SUPPORTED_HVAC_MODES:
             return
         self._mark_schedule_hold()
         self._attr_hvac_mode = hvac_mode
-        if not self._schedule_owns_mode():
-            await self._async_push_mode_to_central(hvac_mode)
         await self._async_apply()
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
@@ -711,17 +740,12 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
             return
         self._mark_schedule_hold()
         self._attr_native_target_temperature = float(temperature)
-        mode_changed = False
         if (mode := kwargs.get(ATTR_HVAC_MODE)) is not None:
             parsed = self._parse_supported_mode(mode)
             if parsed is not None and parsed != self._attr_hvac_mode:
                 self._attr_hvac_mode = parsed
-                mode_changed = True
         if self._attr_hvac_mode == HVACMode.OFF:
             self._attr_hvac_mode = HVACMode.HEAT_COOL
-            mode_changed = True
-        if mode_changed and not self._schedule_owns_mode():
-            await self._async_push_mode_to_central(self._attr_hvac_mode)
         await self._async_apply()
 
     async def async_turn_on(self) -> None:

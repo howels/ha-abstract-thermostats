@@ -11,7 +11,7 @@ Modes match the rotary thermostat menu: **Off**, **Heat**, **Cool**, **Heat/Cool
 | Mode | Effect |
 |---|---|
 | Off | Switches radiator valves and air conditioning in the area off |
-| Heat | Turns valves on, raises central heating when allowed, adjusts or assists AC heat |
+| Heat | Turns valves to heat. A room 0.5°C above target closes its valve and stops a heat-mode air conditioner. The boiler follows rooms that are still short of heat |
 | Cool | Switches valves off and runs AC in cool |
 | Heat/Cool | Heats when the room is below target, cools when above |
 
@@ -19,7 +19,7 @@ Policy (central heating limits, AC assist, offsets, runaway guard) is read from 
 
 Empty **Radiator valves** / **Air conditioning** selectors on that automation are filled from the area and saved into `automations.yaml` (service `abstract_thermostats.populate_room_selectors`, also run on setup and on Reload rooms). Non-empty lists are left alone as manual overrides. Clear a list and save, then reload rooms or wait for the automation run, to re-discover.
 
-HVAC mode (Off / Heat / Cool / Heat/Cool) mirrors the central heating climate that the ESPHome dial writes. Changing mode on a room climate writes the same mode back to that central entity so the dial stays aligned.
+A manual change of the central heating mode or setpoint holds boiler demand until the earliest next schedule entry. Until then, an unscheduled room copies that central mode. Room demand sets the boiler the rest of the time: heat at the highest target among rooms still short of heat, capped by the central maximum, or off when every room is within 0.5°C of its target or above it. A missing room climate does not turn the boiler off.
 
 ## Room schedules
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import logging
 
 from homeassistant.components.climate import (
@@ -15,9 +16,20 @@ from homeassistant.components.climate import (
     SERVICE_SET_HVAC_MODE,
     SERVICE_SET_TEMPERATURE,
 )
+from homeassistant.components.number import (
+    ATTR_VALUE,
+    DOMAIN as NUMBER_DOMAIN,
+    SERVICE_SET_VALUE,
+)
+from homeassistant.components.switch import (
+    DOMAIN as SWITCH_DOMAIN,
+    SERVICE_TURN_ON,
+)
 from homeassistant.const import ATTR_ENTITY_ID
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 
 from .blueprint import RoomConfig, ThermostatBlueprintConfig
 from .const import (
@@ -28,6 +40,7 @@ from .const import (
     ACTION_IDLE,
     ACTION_SET_HVAC_MODE,
     ACTION_SET_TEMPERATURE,
+    DOMAIN,
     MAX_TEMP,
     MIN_TEMP,
     PATH_COOL,
@@ -38,10 +51,28 @@ from .const import (
     ROLE_CENTRAL_HEATING,
     ROLE_RADIATOR_VALVE,
     ROLE_ROOM,
-    SENSOR_VALID_MAX,
-    SENSOR_VALID_MIN,
     TRV_DEFAULT_MAX,
     TRV_DEFAULT_MIN,
+)
+from .control_logic import (
+    KEY_APPLIED,
+    KEY_EXPECTED,
+    KEY_INFLIGHT,
+    MODE_HEAT,
+    MODE_OFF,
+    RoomCall,
+    SATISFIED_MARGIN,
+    ac_heat_should_stop,
+    classify_external_sensor,
+    commands_match,
+    cooling_setpoint,
+    heating_setpoint,
+    hold_active,
+    reported_heating_setpoint,
+    resolve_central_demand,
+    room_needs_heat,
+    setpoint_already_applied,
+    SETPOINT_TOLERANCE,
 )
 from .members import (
     aggregate_hvac_action,
@@ -73,105 +104,10 @@ def _clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
 
 
-def _half_degree(value: float) -> float:
-    return round(value * 2) / 2
-
-
-def _temps_in_sensor_range(room_temp: float, unit_temp: float) -> bool:
-    return (
-        SENSOR_VALID_MIN <= room_temp <= SENSOR_VALID_MAX
-        and SENSOR_VALID_MIN <= unit_temp <= SENSOR_VALID_MAX
-    )
-
-
-def _heating_setpoint(
-    requested: float,
-    unit_temp: float | None,
-    room_temp: float | None,
-    heat_max: float,
-    has_external: bool,
-) -> tuple[float, str]:
-    """Return (setpoint, reason) for heating offset compensation."""
-    if not (
-        has_external
-        and heat_max > 0
-        and unit_temp is not None
-        and room_temp is not None
-        and _temps_in_sensor_range(room_temp, unit_temp)
-    ):
-        return _half_degree(requested), f"target {requested:.1f}°C"
-
-    gap = unit_temp - room_temp
-    setpoint = requested
-    if abs(gap) > heat_max:
-        reason = (
-            f"target {requested:.1f}°C; unit-room gap {gap:.1f}°C exceeds "
-            f"heat max {heat_max:.1f}°C"
-        )
-    elif room_temp < requested and gap > 0:
-        setpoint = requested + gap
-        reason = (
-            f"room {room_temp:.1f}°C < target {requested:.1f}°C; "
-            f"unit {unit_temp:.1f}°C is {gap:.1f}°C warmer → setpoint {setpoint:.1f}°C"
-        )
-    elif room_temp >= requested and unit_temp < requested and gap < 0:
-        setpoint = requested + gap
-        reason = (
-            f"room {room_temp:.1f}°C ≥ target; unit {unit_temp:.1f}°C still cool "
-            f"→ setpoint {setpoint:.1f}°C"
-        )
-    else:
-        reason = (
-            f"target {requested:.1f}°C; room {room_temp:.1f}°C, "
-            f"unit {unit_temp:.1f}°C (no heat offset)"
-        )
-    setpoint = _clamp(setpoint, requested - heat_max, requested + heat_max)
-    return _half_degree(setpoint), reason
-
-
-def _cooling_setpoint(
-    requested: float,
-    unit_temp: float | None,
-    room_temp: float | None,
-    cool_max: float,
-    has_external: bool,
-) -> tuple[float, str]:
-    """Return (setpoint, reason) for cooling offset compensation."""
-    if not (
-        has_external
-        and cool_max > 0
-        and unit_temp is not None
-        and room_temp is not None
-        and _temps_in_sensor_range(room_temp, unit_temp)
-    ):
-        return _half_degree(requested), f"target {requested:.1f}°C"
-
-    gap = room_temp - unit_temp
-    setpoint = requested
-    if abs(gap) > cool_max:
-        reason = (
-            f"target {requested:.1f}°C; room-unit gap {gap:.1f}°C exceeds "
-            f"cool max {cool_max:.1f}°C"
-        )
-    elif room_temp > requested and gap > 0:
-        setpoint = requested - gap
-        reason = (
-            f"room {room_temp:.1f}°C > target {requested:.1f}°C; "
-            f"unit {unit_temp:.1f}°C is {gap:.1f}°C cooler → setpoint {setpoint:.1f}°C"
-        )
-    elif room_temp <= requested and unit_temp > requested and gap < 0:
-        setpoint = requested - gap
-        reason = (
-            f"room {room_temp:.1f}°C ≤ target; unit {unit_temp:.1f}°C still warm "
-            f"→ setpoint {setpoint:.1f}°C"
-        )
-    else:
-        reason = (
-            f"target {requested:.1f}°C; room {room_temp:.1f}°C, "
-            f"unit {unit_temp:.1f}°C (no cool offset)"
-        )
-    setpoint = _clamp(setpoint, requested - cool_max, requested + cool_max)
-    return _half_degree(setpoint), reason
+_CENTRAL_CONTROL = "central_control"
+_OCCUPIED_HEATING_SETPOINT = "occupied_heating_setpoint"
+_KEY_WRITTEN_AT = "written_at"
+_DEMAND_RETRY_SECONDS = 45
 
 
 def _unit_limits(
@@ -283,27 +219,114 @@ def _trv_cap(
     return central_target or TRV_DEFAULT_MAX
 
 
-async def _async_raise_central(
+def _central_store(hass: HomeAssistant, entry_id: str) -> dict | None:
+    bucket = hass.data.get(DOMAIN, {}).get(entry_id)
+    if not isinstance(bucket, dict):
+        return None
+    store = bucket.get(_CENTRAL_CONTROL)
+    if not isinstance(store, dict):
+        store = {}
+        bucket[_CENTRAL_CONTROL] = store
+    return store
+
+
+def _external_sensor_ids(
+    hass: HomeAssistant, climate_entity_id: str
+) -> tuple[str | None, str | None]:
+    """Return (enable switch, value number) on the valve's device, if present."""
+    registry = er.async_get(hass)
+    climate_entry = registry.async_get(climate_entity_id)
+    if climate_entry is None or not climate_entry.device_id:
+        return None, None
+    enable_id: str | None = None
+    value_id: str | None = None
+    for entity in er.async_entries_for_device(registry, climate_entry.device_id):
+        name = entity.original_name or entity.entity_id
+        domain = entity.entity_id.split(".", 1)[0]
+        kind = classify_external_sensor(domain, name)
+        if kind == "enable":
+            enable_id = entity.entity_id
+        elif kind == "value":
+            value_id = entity.entity_id
+    return enable_id, value_id
+
+
+def _reported_setpoint(hass: HomeAssistant, entity_id: str) -> float | None:
+    temperature = attr_float(hass, entity_id, ATTR_TEMPERATURE)
+    occupied = attr_float(hass, entity_id, _OCCUPIED_HEATING_SETPOINT)
+    return reported_heating_setpoint(temperature, occupied)
+
+
+async def _async_publish_room_temperature(
+    hass: HomeAssistant, entity_id: str, room_temp: float | None
+) -> bool:
+    """Write the room sensor onto the valve external input when the valve has one.
+
+    Returns True only when that input is already enabled and already holds this
+    room temperature, so this cycle's setpoint can be the room target. A valve
+    with no external input returns False and keeps the offset path.
+    """
+    if room_temp is None:
+        return False
+    enable_id, value_id = _external_sensor_ids(hass, entity_id)
+    if enable_id is None or value_id is None:
+        return False
+    value_state = hass.states.get(value_id)
+    enable_state = hass.states.get(enable_id)
+    current = None
+    if value_state is not None:
+        try:
+            current = float(value_state.state)
+        except (TypeError, ValueError):
+            current = None
+    fresh = current is not None and abs(current - room_temp) < SETPOINT_TOLERANCE
+    if not fresh:
+        try:
+            await hass.services.async_call(
+                NUMBER_DOMAIN,
+                SERVICE_SET_VALUE,
+                {ATTR_ENTITY_ID: value_id, ATTR_VALUE: room_temp},
+                blocking=False,
+            )
+        except HomeAssistantError:
+            _LOGGER.exception("Failed to write external temperature on %s", value_id)
+            return False
+    enabled = enable_state is not None and enable_state.state == "on"
+    if not enabled:
+        try:
+            await hass.services.async_call(
+                SWITCH_DOMAIN,
+                SERVICE_TURN_ON,
+                {ATTR_ENTITY_ID: enable_id},
+                blocking=False,
+            )
+        except HomeAssistantError:
+            _LOGGER.exception("Failed to enable external sensor on %s", enable_id)
+        return False
+    return fresh
+
+
+async def _async_command_setpoint(
     hass: HomeAssistant,
-    config: ThermostatBlueprintConfig,
+    entity_id: str,
+    setpoint: float,
     *,
-    requested: float,
-    central_target: float,
-    central_on: bool,
-) -> SetpointAction | None:
-    if not (config.raise_central and central_on and requested > central_target):
-        return None
-    new_central = min(requested, config.raise_central_max)
-    if not await _async_set_temperature(hass, config.central_climate, new_central):
-        return None
+    role: str,
+    mode: HVACMode,
+    reason: str,
+) -> SetpointAction:
+    """Queue a temperature write only when the device setpoint differs."""
+    if setpoint_already_applied(_reported_setpoint(hass, entity_id), setpoint):
+        reason = f"{reason}; already at {setpoint:.1f}°C"
+    elif not await _async_set_temperature(hass, entity_id, setpoint):
+        reason = f"{reason}; write failed"
     return SetpointAction(
-        entity_id=config.central_climate,
-        role=ROLE_CENTRAL_HEATING,
+        entity_id=entity_id,
+        role=role,
         action=ACTION_SET_TEMPERATURE,
-        setpoint=new_central,
-        reason=(
-            f"room target {requested:.1f}°C above central {central_target:.1f}°C"
-        ),
+        mode=mode,
+        setpoint=setpoint,
+        reason=reason,
     )
 
 
@@ -324,7 +347,7 @@ async def _async_apply_heat(
         state = hass.states.get(entity_id)
         if is_missing(state):
             continue
-        if is_off(state):
+        if state is not None and state.state != HVACMode.HEAT:
             if await _async_set_hvac_mode(hass, entity_id, HVACMode.HEAT):
                 actions.append(
                     SetpointAction(
@@ -332,41 +355,66 @@ async def _async_apply_heat(
                         role=ROLE_RADIATOR_VALVE,
                         action=ACTION_SET_HVAC_MODE,
                         mode=HVACMode.HEAT,
-                        reason="Heat path: turn valve on",
+                        reason=(
+                            "Heat path: turn valve on"
+                            if is_off(state)
+                            else f"Heat path: leave {state.state} for heat"
+                        ),
                     )
                 )
+        external_controls = await _async_publish_room_temperature(
+            hass, entity_id, room_temp
+        )
         unit_temp = attr_float(hass, entity_id, ATTR_CURRENT_TEMPERATURE)
-        setpoint, reason = _heating_setpoint(
+        setpoint, reason = heating_setpoint(
             requested,
             unit_temp,
             room_temp,
             room.heat_max_offset,
             members.has_external,
+            external_controls=external_controls,
         )
         min_t, max_t = _unit_limits(hass, entity_id, TRV_DEFAULT_MIN, TRV_DEFAULT_MAX)
         capped = min(setpoint, trv_cap)
         if capped < setpoint:
             reason = f"{reason}; capped to central {trv_cap:.1f}°C"
         setpoint = _clamp(capped, min_t, max_t)
-        if await _async_set_temperature(hass, entity_id, setpoint):
-            actions.append(
-                SetpointAction(
-                    entity_id=entity_id,
-                    role=ROLE_RADIATOR_VALVE,
-                    action=ACTION_SET_TEMPERATURE,
-                    mode=HVACMode.HEAT,
-                    setpoint=setpoint,
-                    reason=reason,
-                )
+        actions.append(
+            await _async_command_setpoint(
+                hass,
+                entity_id,
+                setpoint,
+                role=ROLE_RADIATOR_VALVE,
+                mode=HVACMode.HEAT,
+                reason=reason,
             )
+        )
 
-    if config.ac_policy == AC_POLICY_ADJUST_RUNNING:
+    if room_temp is not None and ac_heat_should_stop(room_temp, requested):
+        for entity_id in members.acs:
+            state = hass.states.get(entity_id)
+            if state is None or state.state != HVACMode.HEAT:
+                continue
+            if await _async_set_hvac_mode(hass, entity_id, HVACMode.OFF):
+                actions.append(
+                    SetpointAction(
+                        entity_id=entity_id,
+                        role=ROLE_AIR_CONDITIONING,
+                        action=ACTION_SET_HVAC_MODE,
+                        mode=HVACMode.OFF,
+                        reason=(
+                            f"room {room_temp:.1f}°C is ≥{SATISFIED_MARGIN:.1f}°C "
+                            f"above target {requested:.1f}°C: stop AC heat"
+                        ),
+                    )
+                )
+    elif config.ac_policy == AC_POLICY_ADJUST_RUNNING:
         for entity_id in members.acs:
             state = hass.states.get(entity_id)
             if state is None or state.state != HVACMode.HEAT:
                 continue
             unit_temp = attr_float(hass, entity_id, ATTR_CURRENT_TEMPERATURE)
-            setpoint, reason = _heating_setpoint(
+            setpoint, reason = heating_setpoint(
                 requested,
                 unit_temp,
                 room_temp,
@@ -375,17 +423,16 @@ async def _async_apply_heat(
             )
             min_t, max_t = _unit_limits(hass, entity_id, AC_DEFAULT_MIN, AC_DEFAULT_MAX)
             setpoint = _clamp(setpoint, min_t, max_t)
-            if await _async_set_temperature(hass, entity_id, setpoint):
-                actions.append(
-                    SetpointAction(
-                        entity_id=entity_id,
-                        role=ROLE_AIR_CONDITIONING,
-                        action=ACTION_SET_TEMPERATURE,
-                        mode=HVACMode.HEAT,
-                        setpoint=setpoint,
-                        reason=f"running AC heat; {reason}",
-                    )
+            actions.append(
+                await _async_command_setpoint(
+                    hass,
+                    entity_id,
+                    setpoint,
+                    role=ROLE_AIR_CONDITIONING,
+                    mode=HVACMode.HEAT,
+                    reason=f"running AC heat; {reason}",
                 )
+            )
 
     if (
         config.ac_assist
@@ -477,7 +524,7 @@ async def _async_apply_cool(
                     )
                 )
         unit_temp = attr_float(hass, entity_id, ATTR_CURRENT_TEMPERATURE)
-        setpoint, reason = _cooling_setpoint(
+        setpoint, reason = cooling_setpoint(
             requested,
             unit_temp,
             room_temp,
@@ -486,19 +533,160 @@ async def _async_apply_cool(
         )
         min_t, max_t = _unit_limits(hass, entity_id, AC_DEFAULT_MIN, AC_DEFAULT_MAX)
         setpoint = _clamp(setpoint, min_t, max_t)
-        if await _async_set_temperature(hass, entity_id, setpoint):
-            actions.append(
-                SetpointAction(
-                    entity_id=entity_id,
-                    role=ROLE_AIR_CONDITIONING,
-                    action=ACTION_SET_TEMPERATURE,
-                    mode=HVACMode.COOL,
-                    setpoint=setpoint,
-                    reason=reason,
-                )
+        actions.append(
+            await _async_command_setpoint(
+                hass,
+                entity_id,
+                setpoint,
+                role=ROLE_AIR_CONDITIONING,
+                mode=HVACMode.COOL,
+                reason=reason,
             )
+        )
 
     return actions
+
+
+def _room_call_from_state(state: object) -> RoomCall | None:
+    if state is None or not hasattr(state, "state"):
+        return None
+    if state.state in ("unavailable", "unknown", None):
+        return None
+    requested = None
+    room_temp = None
+    attributes = getattr(state, "attributes", {}) or {}
+    try:
+        if attributes.get(ATTR_TEMPERATURE) is not None:
+            requested = float(attributes.get(ATTR_TEMPERATURE))
+    except (TypeError, ValueError):
+        requested = None
+    try:
+        if attributes.get(ATTR_CURRENT_TEMPERATURE) is not None:
+            room_temp = float(attributes.get(ATTR_CURRENT_TEMPERATURE))
+    except (TypeError, ValueError):
+        room_temp = None
+    if requested is None:
+        return None
+    return RoomCall(mode=str(state.state), requested=requested, room_temp=room_temp)
+
+
+def _other_room_calls(
+    hass: HomeAssistant,
+    config: ThermostatBlueprintConfig,
+    *,
+    entry_id: str,
+    area_id: str,
+) -> tuple[list[RoomCall], bool]:
+    """Return calls for the other rooms, and whether any room climate is missing."""
+    registry = er.async_get(hass)
+    calls: list[RoomCall] = []
+    missing = False
+    for other in config.rooms:
+        if other.area_id == area_id:
+            continue
+        entity_id = registry.async_get_entity_id(
+            CLIMATE_DOMAIN, DOMAIN, f"{entry_id}_{other.area_id}"
+        )
+        if entity_id is None:
+            missing = True
+            continue
+        call = _room_call_from_state(hass.states.get(entity_id))
+        if call is None:
+            missing = True
+            continue
+        calls.append(call)
+    return calls, missing
+
+
+async def _async_apply_central_demand(
+    hass: HomeAssistant,
+    config: ThermostatBlueprintConfig,
+    *,
+    entry_id: str,
+    calls: list[RoomCall],
+    incomplete: bool,
+) -> SetpointAction | None:
+    """Set the boiler from the rooms that are still short of heat.
+
+    A manual dial change recorded in the entry store holds this until the
+    next schedule boundary. An incomplete room list does not turn the boiler
+    off, because a missing room may still need heat.
+    """
+    store = _central_store(hass, entry_id)
+    if store is None or not config.central_climate:
+        return None
+    now = dt_util.now()
+    if hold_active(store, now):
+        return None
+
+    mode, setpoint = resolve_central_demand(calls, config.raise_central_max)
+    if mode == MODE_OFF and incomplete:
+        return None
+    desired = (mode, setpoint)
+    live = hass.states.get(config.central_climate)
+    live_command = None
+    if live is not None and live.state not in ("unavailable", "unknown"):
+        live_command = (
+            str(live.state),
+            attr_float(hass, config.central_climate, ATTR_TEMPERATURE),
+        )
+    if commands_match(desired, live_command):
+        store[KEY_APPLIED] = desired
+        store[KEY_EXPECTED] = None
+        store[KEY_INFLIGHT] = None
+        return None
+    # Several rooms run this in one cycle. A write that has not been confirmed
+    # is left in flight, then retried on a later cycle if the boiler still
+    # shows the previous command.
+    written_at = store.get(_KEY_WRITTEN_AT)
+    if commands_match(desired, store.get(KEY_EXPECTED)) and isinstance(
+        written_at, datetime
+    ):
+        if (now - written_at).total_seconds() < _DEMAND_RETRY_SECONDS:
+            return None
+
+    store[KEY_INFLIGHT] = live_command
+    store[KEY_EXPECTED] = desired
+    store[_KEY_WRITTEN_AT] = now
+    if mode == MODE_OFF:
+        if not await _async_set_hvac_mode(hass, config.central_climate, HVACMode.OFF):
+            store[KEY_EXPECTED] = None
+            return None
+        return SetpointAction(
+            entity_id=config.central_climate,
+            role=ROLE_CENTRAL_HEATING,
+            action=ACTION_SET_HVAC_MODE,
+            mode=HVACMode.OFF,
+            reason="every room is within 0.5°C of its target or above it",
+        )
+
+    mode_changed = False
+    if live is None or live.state != HVACMode.HEAT:
+        if not await _async_set_hvac_mode(hass, config.central_climate, HVACMode.HEAT):
+            store[KEY_EXPECTED] = None
+            return None
+        mode_changed = True
+    if setpoint is None or not await _async_set_temperature(
+        hass, config.central_climate, setpoint
+    ):
+        # The mode echo is still ours when the temperature write did not queue.
+        # Clearing expected here would treat that echo as a dial change.
+        if not mode_changed:
+            store[KEY_EXPECTED] = None
+        return None
+    short = [call.requested for call in calls if room_needs_heat(call)]
+    highest = max(short) if short else setpoint
+    return SetpointAction(
+        entity_id=config.central_climate,
+        role=ROLE_CENTRAL_HEATING,
+        action=ACTION_SET_TEMPERATURE,
+        mode=HVACMode.HEAT,
+        setpoint=setpoint,
+        reason=(
+            f"highest room still short of heat is {highest:.1f}°C; "
+            f"central command {setpoint:.1f}°C"
+        ),
+    )
 
 
 async def async_apply_room_control(
@@ -508,6 +696,7 @@ async def async_apply_room_control(
     *,
     mode: HVACMode,
     requested: float,
+    entry_id: str | None = None,
 ) -> ControlResult:
     """Apply Off / Heat / Cool / Heat/Cool control for one room."""
     requested = _clamp(requested, MIN_TEMP, MAX_TEMP)
@@ -518,35 +707,64 @@ async def async_apply_room_control(
         mode, members.room_temp, requested
     )
 
-    if path == PATH_OFF:
-        return ControlResult(
-            members=members,
-            path=path,
-            actions=await async_turn_room_off(hass, members),
-        )
-
     room_temp = members.room_temp
     central_state = hass.states.get(config.central_climate)
     central_target = attr_float(hass, config.central_climate, ATTR_TEMPERATURE) or 0.0
     central_on = not is_inactive(central_state)
+    demand_cap: float | None = None
 
-    trv_cap = _trv_cap(
-        config,
-        requested=requested,
-        central_target=central_target,
-        central_on=central_on,
-    )
-
-    if allow_heat:
-        raised = await _async_raise_central(
+    if entry_id is not None:
+        others, incomplete = _other_room_calls(
+            hass, config, entry_id=entry_id, area_id=room.area_id
+        )
+        calls = [
+            RoomCall(mode=str(mode), requested=requested, room_temp=room_temp),
+            *others,
+        ]
+        raised = await _async_apply_central_demand(
             hass,
+            config,
+            entry_id=entry_id,
+            calls=calls,
+            incomplete=incomplete,
+        )
+        if raised is not None:
+            actions.append(raised)
+        demand_mode, demand_setpoint = resolve_central_demand(
+            calls, config.raise_central_max
+        )
+        store = _central_store(hass, entry_id)
+        manual_hold = store is not None and hold_active(store, dt_util.now())
+        if (
+            config.limit_trvs_to_central
+            and not manual_hold
+            and demand_mode == MODE_HEAT
+            and demand_setpoint is not None
+        ):
+            demand_cap = demand_setpoint
+        elif (
+            config.limit_trvs_to_central
+            and not manual_hold
+            and demand_mode == MODE_OFF
+        ):
+            demand_cap = TRV_DEFAULT_MAX
+
+    if path == PATH_OFF:
+        actions.extend(await async_turn_room_off(hass, members))
+        return ControlResult(members=members, path=path, actions=actions)
+
+    trv_cap = (
+        demand_cap
+        if demand_cap is not None
+        else _trv_cap(
             config,
             requested=requested,
             central_target=central_target,
             central_on=central_on,
         )
-        if raised is not None:
-            actions.append(raised)
+    )
+
+    if allow_heat:
         actions.extend(
             await _async_apply_heat(
                 hass,

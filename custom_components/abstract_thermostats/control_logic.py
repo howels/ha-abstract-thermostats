@@ -1,0 +1,390 @@
+"""Pure heating decisions: valve offset, satisfied close, boiler demand.
+
+No Home Assistant imports. The controller applies the results.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+# Same sensor window as const.SENSOR_VALID_MIN/MAX. Kept here so tests can
+# load this module without Home Assistant.
+SENSOR_VALID_MIN = 0.0
+SENSOR_VALID_MAX = 45.0
+# Room is hot enough to stop a heat call, or cold enough to stop a cool call.
+SATISFIED_MARGIN = 0.5
+# Half-degree commands. A reported setpoint within this is already applied.
+SETPOINT_TOLERANCE = 0.25
+# ZHA occupied_heating_setpoint is centi-degrees (1900 = 19.0°C).
+_CENTI_DEGREE = 100.0
+
+MODE_OFF = "off"
+MODE_HEAT = "heat"
+MODE_COOL = "cool"
+MODE_HEAT_COOL = "heat_cool"
+
+KEY_APPLIED = "applied"
+KEY_EXPECTED = "expected"
+KEY_HOLD_UNTIL = "hold_until"
+KEY_INFLIGHT = "inflight_from"
+
+
+def half_degree(value: float) -> float:
+    """Round to the nearest 0.5°C."""
+    return round(value * 2) / 2
+
+
+def _clamp(value: float, low: float, high: float) -> float:
+    return max(low, min(high, value))
+
+
+def _temps_valid(room_temp: float, unit_temp: float) -> bool:
+    return (
+        SENSOR_VALID_MIN <= room_temp <= SENSOR_VALID_MAX
+        and SENSOR_VALID_MIN <= unit_temp <= SENSOR_VALID_MAX
+    )
+
+
+def reported_heating_setpoint(
+    temperature: float | None, occupied_heating_setpoint: float | None
+) -> float | None:
+    """Return the setpoint the valve is actually using, in degrees.
+
+    Heat/cool leaves the climate temperature empty and keeps the heating
+    setpoint on occupied_heating_setpoint. Values above 100 are centi-degrees.
+    """
+    if temperature is not None:
+        return float(temperature)
+    if occupied_heating_setpoint is None:
+        return None
+    value = float(occupied_heating_setpoint)
+    if abs(value) > _CENTI_DEGREE:
+        value = value / _CENTI_DEGREE
+    return value
+
+
+def setpoint_already_applied(reported: float | None, commanded: float) -> bool:
+    """Return True when a write would not change the device setpoint."""
+    if reported is None:
+        return False
+    return abs(reported - commanded) < SETPOINT_TOLERANCE
+
+
+def classify_external_sensor(domain: str, name: str) -> str | None:
+    """Return ``enable`` or ``value`` for a TRV external-temperature entity.
+
+    ``name`` is the registry original name or the entity id. The value number
+    is the one whose name contains "value". The enable switch does not.
+    """
+    text = name.lower().replace("_", " ").replace("-", " ")
+    if "external" not in text or "temperature" not in text:
+        return None
+    if domain == "number" and "value" in text:
+        return "value"
+    if domain == "switch" and "value" not in text:
+        return "enable"
+    return None
+
+
+def heating_setpoint(
+    requested: float,
+    unit_temp: float | None,
+    room_temp: float | None,
+    heat_max: float,
+    has_external: bool,
+    *,
+    external_controls: bool = False,
+    margin: float = SATISFIED_MARGIN,
+) -> tuple[float, str]:
+    """Return the valve or AC heat command and the reason.
+
+    The offset is always clamped to ±heat_max. A gap larger than that maximum
+    no longer discards the correction. When the valve follows its own sensor
+    and the room is at least ``margin`` above the target, the command drops to
+    half a degree below the valve temperature so the valve stops calling for
+    heat. ``external_controls`` means the valve is already comparing the room
+    sensor to the target, so the command is the target itself.
+    """
+    if external_controls:
+        return (
+            half_degree(requested),
+            f"target {requested:.1f}°C on the valve external sensor",
+        )
+
+    setpoint, reason = _offset_setpoint(
+        requested,
+        unit_temp,
+        room_temp,
+        heat_max,
+        has_external,
+        heating=True,
+    )
+    if (
+        room_temp is not None
+        and unit_temp is not None
+        and _temps_valid(room_temp, unit_temp)
+        and room_temp >= requested + margin
+    ):
+        closed = half_degree(unit_temp - 0.5)
+        if closed < setpoint:
+            setpoint = closed
+        reason = (
+            f"{reason}; room {room_temp:.1f}°C is ≥{margin:.1f}°C above "
+            f"target, valve command {setpoint:.1f}°C"
+        )
+    return half_degree(setpoint), reason
+
+
+def cooling_setpoint(
+    requested: float,
+    unit_temp: float | None,
+    room_temp: float | None,
+    cool_max: float,
+    has_external: bool,
+    *,
+    margin: float = SATISFIED_MARGIN,
+) -> tuple[float, str]:
+    """Return the cooling command. Mirror of :func:`heating_setpoint`."""
+    setpoint, reason = _offset_setpoint(
+        requested,
+        unit_temp,
+        room_temp,
+        cool_max,
+        has_external,
+        heating=False,
+    )
+    if (
+        room_temp is not None
+        and unit_temp is not None
+        and _temps_valid(room_temp, unit_temp)
+        and room_temp <= requested - margin
+    ):
+        opened = half_degree(unit_temp + 0.5)
+        if opened > setpoint:
+            setpoint = opened
+        reason = (
+            f"{reason}; room {room_temp:.1f}°C is ≥{margin:.1f}°C below "
+            f"target, cool command {setpoint:.1f}°C"
+        )
+    return half_degree(setpoint), reason
+
+
+def _offset_setpoint(
+    requested: float,
+    unit_temp: float | None,
+    room_temp: float | None,
+    limit: float,
+    has_external: bool,
+    *,
+    heating: bool,
+) -> tuple[float, str]:
+    if not (
+        has_external
+        and limit > 0
+        and unit_temp is not None
+        and room_temp is not None
+        and _temps_valid(room_temp, unit_temp)
+    ):
+        return requested, f"target {requested:.1f}°C"
+
+    if heating:
+        gap = unit_temp - room_temp
+        label = "heat"
+    else:
+        gap = room_temp - unit_temp
+        label = "cool"
+
+    setpoint = requested
+    if heating and room_temp < requested and gap > 0:
+        setpoint = requested + gap
+        reason = (
+            f"room {room_temp:.1f}°C < target {requested:.1f}°C; "
+            f"unit {unit_temp:.1f}°C is {gap:.1f}°C warmer → "
+            f"setpoint {setpoint:.1f}°C"
+        )
+    elif heating and room_temp >= requested and unit_temp < requested and gap < 0:
+        setpoint = requested + gap
+        reason = (
+            f"room {room_temp:.1f}°C ≥ target; unit {unit_temp:.1f}°C still cool "
+            f"→ setpoint {setpoint:.1f}°C"
+        )
+    elif not heating and room_temp > requested and gap > 0:
+        setpoint = requested - gap
+        reason = (
+            f"room {room_temp:.1f}°C > target {requested:.1f}°C; "
+            f"unit {unit_temp:.1f}°C is {gap:.1f}°C cooler → "
+            f"setpoint {setpoint:.1f}°C"
+        )
+    elif not heating and room_temp <= requested and unit_temp > requested and gap < 0:
+        setpoint = requested - gap
+        reason = (
+            f"room {room_temp:.1f}°C ≤ target; unit {unit_temp:.1f}°C still warm "
+            f"→ setpoint {setpoint:.1f}°C"
+        )
+    else:
+        reason = (
+            f"target {requested:.1f}°C; room {room_temp:.1f}°C, "
+            f"unit {unit_temp:.1f}°C (no {label} offset)"
+        )
+
+    low = requested - limit
+    high = requested + limit
+    clamped = _clamp(setpoint, low, high)
+    if abs(gap) > limit and clamped != setpoint:
+        reason = (
+            f"target {requested:.1f}°C; unit-room gap {gap:.1f}°C "
+            f"clamped to {label} max {limit:.1f}°C → {clamped:.1f}°C"
+        )
+    elif abs(gap) > limit:
+        reason = (
+            f"target {requested:.1f}°C; unit-room gap {gap:.1f}°C exceeds "
+            f"{label} max {limit:.1f}°C"
+        )
+    return clamped, reason
+
+
+def ac_heat_should_stop(
+    room_temp: float | None,
+    requested: float,
+    margin: float = SATISFIED_MARGIN,
+) -> bool:
+    """Return True when a heat-mode air conditioner should be switched off."""
+    return room_temp is not None and room_temp >= requested + margin
+
+
+@dataclass(frozen=True, slots=True)
+class RoomCall:
+    """One room's mode, target and sensor, for the shared boiler decision."""
+
+    mode: str
+    requested: float
+    room_temp: float | None
+
+
+def room_needs_heat(call: RoomCall, margin: float = SATISFIED_MARGIN) -> bool:
+    """Return True when this room should keep the boiler on."""
+    if call.mode in (MODE_OFF, MODE_COOL):
+        return False
+    if call.mode == MODE_HEAT_COOL and (
+        call.room_temp is not None and call.room_temp > call.requested
+    ):
+        return False
+    if call.mode not in (MODE_HEAT, MODE_HEAT_COOL):
+        return False
+    if call.room_temp is None:
+        return call.mode == MODE_HEAT
+    return call.room_temp < call.requested - margin
+
+
+def resolve_central_demand(
+    rooms: list[RoomCall],
+    ceiling: float,
+    margin: float = SATISFIED_MARGIN,
+) -> tuple[str, float | None]:
+    """Return ``(mode, setpoint)`` for the shared central climate.
+
+    Setpoint is the highest target among rooms that are short of heat, and
+    not above ``ceiling``. No short room means the boiler turns off.
+    """
+    targets = [call.requested for call in rooms if room_needs_heat(call, margin)]
+    if not targets:
+        return MODE_OFF, None
+    return MODE_HEAT, half_degree(min(max(targets), ceiling))
+
+
+def commands_match(
+    left: tuple[str, float | None] | None,
+    right: tuple[str, float | None] | None,
+) -> bool:
+    """Return True when two central mode/setpoint commands are the same."""
+    if left is None or right is None:
+        return False
+    if left[0] != right[0]:
+        return False
+    if left[0] == MODE_OFF:
+        return True
+    if left[1] is None or right[1] is None:
+        return left[1] is None and right[1] is None
+    return abs(left[1] - right[1]) < SETPOINT_TOLERANCE
+
+
+def _setpoint_close(left: float | None, right: float | None) -> bool:
+    if left is None or right is None:
+        return left is None and right is None
+    return abs(left - right) < SETPOINT_TOLERANCE
+
+
+def observe_central_command(
+    store: dict[str, Any],
+    *,
+    mode: str,
+    setpoint: float | None,
+    old_mode: str | None,
+    old_setpoint: float | None,
+    next_boundary: datetime | None,
+) -> str:
+    """Record a central climate update. Return seed, ignore, confirm, inflight, or manual.
+
+    A manual setpoint or mode change holds boiler control until
+    ``next_boundary``. Current-temperature updates that keep the same mode
+    and setpoint are ignored. While a write is in flight, the previous
+    reading and a mode change that still carries the previous setpoint are
+    not manual. The first observation seeds the applied command unless it
+    already differs from the previous state.
+    """
+    current = (mode, setpoint)
+    applied = store.get(KEY_APPLIED)
+    expected = store.get(KEY_EXPECTED)
+    inflight = store.get(KEY_INFLIGHT)
+
+    if applied is None and expected is None:
+        store[KEY_APPLIED] = current
+        if old_mode is not None and not commands_match(
+            (old_mode, old_setpoint), current
+        ):
+            _hold(store, next_boundary)
+            return "manual"
+        return "seed"
+
+    if expected is not None and commands_match(expected, current):
+        store[KEY_APPLIED] = expected
+        store[KEY_EXPECTED] = None
+        store[KEY_INFLIGHT] = None
+        return "confirm"
+
+    if commands_match(applied, current) or (
+        inflight is not None and commands_match(inflight, current)
+    ):
+        return "ignore" if expected is None else "inflight"
+
+    if (
+        expected is not None
+        and inflight is not None
+        and current[0] == expected[0]
+        and _setpoint_close(current[1], inflight[1])
+    ):
+        return "inflight"
+
+    store[KEY_EXPECTED] = None
+    store[KEY_INFLIGHT] = None
+    store[KEY_APPLIED] = current
+    _hold(store, next_boundary)
+    return "manual"
+
+
+def _hold(store: dict[str, Any], next_boundary: datetime | None) -> None:
+    if next_boundary is not None:
+        store[KEY_HOLD_UNTIL] = next_boundary
+
+
+def hold_active(store: dict[str, Any], now: datetime) -> bool:
+    """Return True while a manual central hold has not expired."""
+    expiry = store.get(KEY_HOLD_UNTIL)
+    if expiry is None:
+        return False
+    if now >= expiry:
+        store[KEY_HOLD_UNTIL] = None
+        return False
+    return True
