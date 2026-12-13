@@ -207,6 +207,62 @@ class CentralHoldTests(unittest.TestCase):
         self.assertIsNone(store["expected"])
         self.assertEqual(store["applied"], ("heat", 20.5))
 
+    def test_every_room_sees_the_same_manual_change(self) -> None:
+        boundary = datetime(2026, 12, 13, 22, 0, tzinfo=UTC)
+        store: dict = {"applied": ("heat", 21.0)}
+        same_update = datetime(2026, 12, 13, 18, 0, tzinfo=UTC)
+        kwargs = dict(
+            mode="heat",
+            setpoint=19.0,
+            old_mode="heat",
+            old_setpoint=21.0,
+            next_boundary=boundary,
+            updated_at=same_update,
+        )
+        first = observe_central_command(store, **kwargs)
+        second = observe_central_command(store, **kwargs)
+        self.assertEqual(first, "manual")
+        self.assertEqual(second, "manual")
+        self.assertEqual(store["hold_until"], boundary)
+        self.assertEqual(store["generation"], 1)
+        later = boundary.replace(hour=20)
+        third = observe_central_command(
+            store,
+            mode="heat",
+            setpoint=18.0,
+            old_mode="heat",
+            old_setpoint=19.0,
+            next_boundary=later,
+            updated_at=datetime(2026, 12, 13, 19, 0, tzinfo=UTC),
+        )
+        self.assertEqual(third, "manual")
+        self.assertEqual(store["hold_until"], later)
+        self.assertEqual(store["generation"], 2)
+
+    def test_first_observation_does_not_start_a_hold(self) -> None:
+        boundary = datetime(2026, 12, 13, 22, 0, tzinfo=UTC)
+        store: dict = {"hold_until": boundary}
+        kind = observe_central_command(
+            store,
+            mode="heat",
+            setpoint=19.0,
+            old_mode="heat",
+            old_setpoint=21.0,
+            next_boundary=datetime(2026, 12, 14, 6, 30, tzinfo=UTC),
+            updated_at=datetime(2026, 12, 13, 18, 0, tzinfo=UTC),
+        )
+        self.assertEqual(kind, "seed")
+        self.assertEqual(store["hold_until"], boundary)
+        self.assertNotIn("generation", store)
+
+    def test_dial_during_a_write_interrupts_it(self) -> None:
+        now = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
+        store: dict = {"generation": 0}
+        self.assertFalse(logic.demand_interrupted(store, 0, now))
+        store["generation"] = 1
+        store["hold_until"] = now + timedelta(hours=2)
+        self.assertTrue(logic.demand_interrupted(store, 0, now))
+
 
 class ValveReportTests(unittest.TestCase):
     def test_occupied_setpoint_in_centi_degrees(self) -> None:

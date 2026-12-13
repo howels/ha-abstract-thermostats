@@ -30,7 +30,7 @@ class RoomMembers:
     acs: list[str]
     sensors: list[str]
     room_temp: float | None
-    has_external: bool
+    has_room_sensor: bool
     temperature_source: str
 
 

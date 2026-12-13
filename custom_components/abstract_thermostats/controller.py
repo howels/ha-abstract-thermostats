@@ -54,25 +54,32 @@ from .const import (
     TRV_DEFAULT_MAX,
     TRV_DEFAULT_MIN,
 )
+from .central_hold import async_get_central_holds
 from .control_logic import (
+    CENTRAL_CONTROL,
     KEY_APPLIED,
     KEY_EXPECTED,
+    KEY_GENERATION,
+    KEY_HOLD_DIRTY,
     KEY_INFLIGHT,
+    KEY_WRITTEN_AT,
     MODE_HEAT,
     MODE_OFF,
+    SETPOINT_TOLERANCE,
     RoomCall,
     SATISFIED_MARGIN,
     ac_heat_should_stop,
+    clamp,
     classify_external_sensor,
     commands_match,
     cooling_setpoint,
+    demand_interrupted,
     heating_setpoint,
     hold_active,
     reported_heating_setpoint,
     resolve_central_demand,
     room_needs_heat,
     setpoint_already_applied,
-    SETPOINT_TOLERANCE,
 )
 from .members import (
     aggregate_hvac_action,
@@ -100,13 +107,7 @@ __all__ = [
 ]
 
 
-def _clamp(value: float, low: float, high: float) -> float:
-    return max(low, min(high, value))
-
-
-_CENTRAL_CONTROL = "central_control"
 _OCCUPIED_HEATING_SETPOINT = "occupied_heating_setpoint"
-_KEY_WRITTEN_AT = "written_at"
 _DEMAND_RETRY_SECONDS = 45
 
 
@@ -219,14 +220,25 @@ def _trv_cap(
     return central_target or TRV_DEFAULT_MAX
 
 
+def _persist_cleared_hold(
+    hass: HomeAssistant, entry_id: str, store: dict
+) -> None:
+    """Write a cleared boiler hold back to storage."""
+    if not store.pop(KEY_HOLD_DIRTY, False):
+        return
+    holds = async_get_central_holds(hass)
+    if holds is not None:
+        holds.set_hold(entry_id, None)
+
+
 def _central_store(hass: HomeAssistant, entry_id: str) -> dict | None:
     bucket = hass.data.get(DOMAIN, {}).get(entry_id)
     if not isinstance(bucket, dict):
         return None
-    store = bucket.get(_CENTRAL_CONTROL)
+    store = bucket.get(CENTRAL_CONTROL)
     if not isinstance(store, dict):
         store = {}
-        bucket[_CENTRAL_CONTROL] = store
+        bucket[CENTRAL_CONTROL] = store
     return store
 
 
@@ -371,14 +383,14 @@ async def _async_apply_heat(
             unit_temp,
             room_temp,
             room.heat_max_offset,
-            members.has_external,
+            members.has_room_sensor,
             external_controls=external_controls,
         )
         min_t, max_t = _unit_limits(hass, entity_id, TRV_DEFAULT_MIN, TRV_DEFAULT_MAX)
         capped = min(setpoint, trv_cap)
         if capped < setpoint:
             reason = f"{reason}; capped to central {trv_cap:.1f}°C"
-        setpoint = _clamp(capped, min_t, max_t)
+        setpoint = clamp(capped, min_t, max_t)
         actions.append(
             await _async_command_setpoint(
                 hass,
@@ -419,10 +431,10 @@ async def _async_apply_heat(
                 unit_temp,
                 room_temp,
                 room.heat_max_offset,
-                members.has_external,
+                members.has_room_sensor,
             )
             min_t, max_t = _unit_limits(hass, entity_id, AC_DEFAULT_MIN, AC_DEFAULT_MAX)
-            setpoint = _clamp(setpoint, min_t, max_t)
+            setpoint = clamp(setpoint, min_t, max_t)
             actions.append(
                 await _async_command_setpoint(
                     hass,
@@ -448,7 +460,7 @@ async def _async_apply_heat(
             if not await _async_set_hvac_mode(hass, entity_id, HVACMode.HEAT):
                 continue
             min_t, max_t = _unit_limits(hass, entity_id, AC_DEFAULT_MIN, AC_DEFAULT_MAX)
-            setpoint = _clamp(requested, min_t, max_t)
+            setpoint = clamp(requested, min_t, max_t)
             if await _async_set_temperature(hass, entity_id, setpoint):
                 actions.append(
                     SetpointAction(
@@ -529,10 +541,10 @@ async def _async_apply_cool(
             unit_temp,
             room_temp,
             room.cool_max_offset,
-            members.has_external,
+            members.has_room_sensor,
         )
         min_t, max_t = _unit_limits(hass, entity_id, AC_DEFAULT_MIN, AC_DEFAULT_MAX)
-        setpoint = _clamp(setpoint, min_t, max_t)
+        setpoint = clamp(setpoint, min_t, max_t)
         actions.append(
             await _async_command_setpoint(
                 hass,
@@ -618,6 +630,7 @@ async def _async_apply_central_demand(
     now = dt_util.now()
     if hold_active(store, now):
         return None
+    _persist_cleared_hold(hass, entry_id, store)
 
     mode, setpoint = resolve_central_demand(calls, config.raise_central_max)
     if mode == MODE_OFF and incomplete:
@@ -638,19 +651,34 @@ async def _async_apply_central_demand(
     # Several rooms run this in one cycle. A write that has not been confirmed
     # is left in flight, then retried on a later cycle if the boiler still
     # shows the previous command.
-    written_at = store.get(_KEY_WRITTEN_AT)
+    written_at = store.get(KEY_WRITTEN_AT)
     if commands_match(desired, store.get(KEY_EXPECTED)) and isinstance(
         written_at, datetime
     ):
         if (now - written_at).total_seconds() < _DEMAND_RETRY_SECONDS:
             return None
 
+    raw_generation = store.get(KEY_GENERATION, 0)
+    generation = raw_generation if isinstance(raw_generation, int) else 0
+
+    def _owns_write() -> bool:
+        """Return False once a dial change has taken the boiler during this write."""
+        if demand_interrupted(store, generation, dt_util.now()):
+            _persist_cleared_hold(hass, entry_id, store)
+            return False
+        return True
+
+    if not _owns_write():
+        return None
     store[KEY_INFLIGHT] = live_command
     store[KEY_EXPECTED] = desired
-    store[_KEY_WRITTEN_AT] = now
+    store[KEY_WRITTEN_AT] = now
     if mode == MODE_OFF:
         if not await _async_set_hvac_mode(hass, config.central_climate, HVACMode.OFF):
-            store[KEY_EXPECTED] = None
+            if _owns_write():
+                store[KEY_EXPECTED] = None
+            return None
+        if not _owns_write():
             return None
         return SetpointAction(
             entity_id=config.central_climate,
@@ -662,16 +690,21 @@ async def _async_apply_central_demand(
 
     mode_changed = False
     if live is None or live.state != HVACMode.HEAT:
+        if not _owns_write():
+            return None
         if not await _async_set_hvac_mode(hass, config.central_climate, HVACMode.HEAT):
-            store[KEY_EXPECTED] = None
+            if _owns_write():
+                store[KEY_EXPECTED] = None
             return None
         mode_changed = True
+    if not _owns_write():
+        return None
     if setpoint is None or not await _async_set_temperature(
         hass, config.central_climate, setpoint
     ):
-        # The mode echo is still ours when the temperature write did not queue.
-        # Clearing expected here would treat that echo as a dial change.
-        if not mode_changed:
+        # Keep expected when the mode write was queued, so that echo stays
+        # in flight. A dial change during the wait already owns the store.
+        if _owns_write() and not mode_changed:
             store[KEY_EXPECTED] = None
         return None
     short = [call.requested for call in calls if room_needs_heat(call)]
@@ -699,7 +732,7 @@ async def async_apply_room_control(
     entry_id: str | None = None,
 ) -> ControlResult:
     """Apply Off / Heat / Cool / Heat/Cool control for one room."""
-    requested = _clamp(requested, MIN_TEMP, MAX_TEMP)
+    requested = clamp(requested, MIN_TEMP, MAX_TEMP)
     members = discover_room_members(hass, room, config)
     actions: list[SetpointAction] = []
 
@@ -735,6 +768,8 @@ async def async_apply_room_control(
         )
         store = _central_store(hass, entry_id)
         manual_hold = store is not None and hold_active(store, dt_util.now())
+        if store is not None:
+            _persist_cleared_hold(hass, entry_id, store)
         if (
             config.limit_trvs_to_central
             and not manual_hold

@@ -15,7 +15,10 @@ from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.typing import ConfigType
 
+from .boiler_history import async_setup_boiler_history
 from .blueprint import async_read_blueprint_config
+from .central_hold import async_get_central_holds, async_setup_central_holds
+from .control_logic import CENTRAL_CONTROL, KEY_HOLD_UNTIL
 from .config_model import (
     config_from_entry_data,
     config_to_entry_data,
@@ -84,6 +87,8 @@ def _resolve_entry_config(hass: HomeAssistant, entry: ConfigEntry):
 async def async_setup(hass: HomeAssistant, _config: ConfigType) -> bool:
     """Register services and the Lovelace schedule card static path."""
     await async_setup_schedule_store(hass)
+    await async_setup_central_holds(hass)
+    await async_setup_boiler_history(hass)
     await async_register_services(hass)
     await async_register_schedule_services(hass)
     await async_setup_frontend(hass)
@@ -93,6 +98,8 @@ async def async_setup(hass: HomeAssistant, _config: ConfigType) -> bool:
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Resolve thermostat config, then register climate platforms."""
     await async_setup_schedule_store(hass)
+    await async_setup_central_holds(hass)
+    await async_setup_boiler_history(hass)
     await async_register_services(hass)
     await async_register_schedule_services(hass)
     await async_setup_frontend(hass)
@@ -150,10 +157,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
 
     coordinator = ThermostatHubCoordinator(hass, entry, config)
+    holds = async_get_central_holds(hass)
+    expiry = holds.hold_until(entry.entry_id) if holds is not None else None
     hass.data[DOMAIN][entry.entry_id] = {
         "config": config,
         "hub_device_id": hub_device.id,
         "hub_coordinator": coordinator,
+        CENTRAL_CONTROL: {KEY_HOLD_UNTIL: expiry} if expiry is not None else {},
     }
     _LOGGER.debug(
         "Loaded %s room(s) for config entry %s",
@@ -188,3 +198,6 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     store = async_get_schedule_store(hass)
     if store is not None:
         await store.async_remove_entry(entry.entry_id)
+    holds = async_get_central_holds(hass)
+    if holds is not None:
+        await holds.async_remove_entry(entry.entry_id)

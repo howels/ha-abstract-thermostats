@@ -120,9 +120,6 @@ TRV_DEFAULT_MIN: Final = 4.0
 TRV_DEFAULT_MAX: Final = 35.0
 AC_DEFAULT_MIN: Final = 16.0
 AC_DEFAULT_MAX: Final = 30.0
-SENSOR_VALID_MIN: Final = 0.0
-SENSOR_VALID_MAX: Final = 45.0
-
 SENSOR_EXCLUDE_RE: Final = (
     r"device|outdoor|battery|cpu|mcu|raspberry|extruder|aggregate"
 )

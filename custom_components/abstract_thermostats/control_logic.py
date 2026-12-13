@@ -9,8 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-# Same sensor window as const.SENSOR_VALID_MIN/MAX. Kept here so tests can
-# load this module without Home Assistant.
+# Room-sensor window. This is the only definition.
 SENSOR_VALID_MIN = 0.0
 SENSOR_VALID_MAX = 45.0
 # Room is hot enough to stop a heat call, or cold enough to stop a cool call.
@@ -28,7 +27,13 @@ MODE_HEAT_COOL = "heat_cool"
 KEY_APPLIED = "applied"
 KEY_EXPECTED = "expected"
 KEY_HOLD_UNTIL = "hold_until"
+KEY_HOLD_DIRTY = "hold_dirty"
 KEY_INFLIGHT = "inflight_from"
+KEY_WRITTEN_AT = "written_at"
+KEY_GENERATION = "generation"
+KEY_LAST_EVENT = "last_event"
+# hass.data bucket shared by the room climates on one config entry.
+CENTRAL_CONTROL = "central_control"
 
 
 def half_degree(value: float) -> float:
@@ -36,7 +41,8 @@ def half_degree(value: float) -> float:
     return round(value * 2) / 2
 
 
-def _clamp(value: float, low: float, high: float) -> float:
+def clamp(value: float, low: float, high: float) -> float:
+    """Return value limited to the inclusive range."""
     return max(low, min(high, value))
 
 
@@ -93,7 +99,7 @@ def heating_setpoint(
     unit_temp: float | None,
     room_temp: float | None,
     heat_max: float,
-    has_external: bool,
+    has_room_sensor: bool,
     *,
     external_controls: bool = False,
     margin: float = SATISFIED_MARGIN,
@@ -118,7 +124,7 @@ def heating_setpoint(
         unit_temp,
         room_temp,
         heat_max,
-        has_external,
+        has_room_sensor,
         heating=True,
     )
     if (
@@ -142,7 +148,7 @@ def cooling_setpoint(
     unit_temp: float | None,
     room_temp: float | None,
     cool_max: float,
-    has_external: bool,
+    has_room_sensor: bool,
     *,
     margin: float = SATISFIED_MARGIN,
 ) -> tuple[float, str]:
@@ -152,7 +158,7 @@ def cooling_setpoint(
         unit_temp,
         room_temp,
         cool_max,
-        has_external,
+        has_room_sensor,
         heating=False,
     )
     if (
@@ -176,12 +182,12 @@ def _offset_setpoint(
     unit_temp: float | None,
     room_temp: float | None,
     limit: float,
-    has_external: bool,
+    has_room_sensor: bool,
     *,
     heating: bool,
 ) -> tuple[float, str]:
     if not (
-        has_external
+        has_room_sensor
         and limit > 0
         and unit_temp is not None
         and room_temp is not None
@@ -231,7 +237,7 @@ def _offset_setpoint(
 
     low = requested - limit
     high = requested + limit
-    clamped = _clamp(setpoint, low, high)
+    clamped = clamp(setpoint, low, high)
     if abs(gap) > limit and clamped != setpoint:
         reason = (
             f"target {requested:.1f}°C; unit-room gap {gap:.1f}°C "
@@ -324,16 +330,50 @@ def observe_central_command(
     old_mode: str | None,
     old_setpoint: float | None,
     next_boundary: datetime | None,
+    updated_at: datetime | None = None,
 ) -> str:
     """Record a central climate update. Return seed, ignore, confirm, inflight, or manual.
 
-    A manual setpoint or mode change holds boiler control until
-    ``next_boundary``. Current-temperature updates that keep the same mode
-    and setpoint are ignored. While a write is in flight, the previous
-    reading and a mode change that still carries the previous setpoint are
-    not manual. The first observation seeds the applied command unless it
-    already differs from the previous state.
+    Every room climate observes the same state change. The first call
+    classifies it. Later calls for that same update (``updated_at``) return
+    that classification and do not change the store, so each room sees a
+    manual dial change. A later update is classified again. A manual setpoint
+    or mode change holds boiler control until ``next_boundary`` and bumps the
+    write generation so an in-flight demand write stops. Current-temperature
+    updates that keep the same mode and setpoint are ignored. While a write
+    is in flight, the previous reading and a mode change that still carries
+    the previous setpoint are not manual. The first observation seeds the
+    applied command and does not start a hold. A hold that was loaded from
+    storage stays in force.
     """
+    signature = (updated_at, mode, setpoint, old_mode, old_setpoint)
+    cached = store.get(KEY_LAST_EVENT)
+    if (
+        updated_at is not None
+        and isinstance(cached, tuple)
+        and len(cached) == 2
+        and cached[0] == signature
+    ):
+        return str(cached[1])
+
+    kind = _classify_central_command(
+        store,
+        mode=mode,
+        setpoint=setpoint,
+        next_boundary=next_boundary,
+    )
+    if updated_at is not None:
+        store[KEY_LAST_EVENT] = (signature, kind)
+    return kind
+
+
+def _classify_central_command(
+    store: dict[str, Any],
+    *,
+    mode: str,
+    setpoint: float | None,
+    next_boundary: datetime | None,
+) -> str:
     current = (mode, setpoint)
     applied = store.get(KEY_APPLIED)
     expected = store.get(KEY_EXPECTED)
@@ -341,11 +381,6 @@ def observe_central_command(
 
     if applied is None and expected is None:
         store[KEY_APPLIED] = current
-        if old_mode is not None and not commands_match(
-            (old_mode, old_setpoint), current
-        ):
-            _hold(store, next_boundary)
-            return "manual"
         return "seed"
 
     if expected is not None and commands_match(expected, current):
@@ -371,7 +406,13 @@ def observe_central_command(
     store[KEY_INFLIGHT] = None
     store[KEY_APPLIED] = current
     _hold(store, next_boundary)
+    _bump_generation(store)
     return "manual"
+
+
+def _bump_generation(store: dict[str, Any]) -> None:
+    current = store.get(KEY_GENERATION, 0)
+    store[KEY_GENERATION] = current + 1 if isinstance(current, int) else 1
 
 
 def _hold(store: dict[str, Any], next_boundary: datetime | None) -> None:
@@ -380,11 +421,24 @@ def _hold(store: dict[str, Any], next_boundary: datetime | None) -> None:
 
 
 def hold_active(store: dict[str, Any], now: datetime) -> bool:
-    """Return True while a manual central hold has not expired."""
+    """Return True while a manual central hold has not expired.
+
+    An expired hold is cleared and ``hold_dirty`` is set so the caller can
+    persist the clearance.
+    """
     expiry = store.get(KEY_HOLD_UNTIL)
     if expiry is None:
         return False
     if now >= expiry:
         store[KEY_HOLD_UNTIL] = None
+        store[KEY_HOLD_DIRTY] = True
         return False
     return True
+
+
+def demand_interrupted(store: dict[str, Any], generation: int, now: datetime) -> bool:
+    """Return True when a dial change landed while a boiler write was in flight."""
+    current = store.get(KEY_GENERATION, 0)
+    if not isinstance(current, int) or current != generation:
+        return True
+    return hold_active(store, now)

@@ -1,7 +1,7 @@
 {
   "domain": "abstract_thermostats",
   "name": "Abstract Thermostats",
-  "after_dependencies": ["climate"],
+  "after_dependencies": ["climate", "recorder"],
   "codeowners": ["@howels"],
   "config_flow": true,
   "dependencies": ["automation", "esphome", "http", "frontend"],

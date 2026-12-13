@@ -246,7 +246,7 @@ def discover_room_members(
         acs=acs,
         sensors=sensor_ids,
         room_temp=room_temp,
-        has_external=bool(sensor_values),
+        has_room_sensor=bool(sensor_values),
         temperature_source=source,
     )
 

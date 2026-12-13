@@ -19,7 +19,9 @@ Policy (central heating limits, AC assist, offsets, runaway guard) is read from 
 
 Empty **Radiator valves** / **Air conditioning** selectors on that automation are filled from the area and saved into `automations.yaml` (service `abstract_thermostats.populate_room_selectors`, also run on setup and on Reload rooms). Non-empty lists are left alone as manual overrides. Clear a list and save, then reload rooms or wait for the automation run, to re-discover.
 
-A manual change of the central heating mode or setpoint holds boiler demand until the earliest next schedule entry. Until then, an unscheduled room copies that central mode. Room demand sets the boiler the rest of the time: heat at the highest target among rooms still short of heat, capped by the central maximum, or off when every room is within 0.5°C of its target or above it. A missing room climate does not turn the boiler off.
+A room with an active schedule follows that schedule until a manual change. The hold lasts until the next schedule entry. A room with no active schedule keeps the mode last set on that room. A manual change of the central mode is copied onto every room. Boiler demand does not change room mode.
+
+A manual change of the central heating mode or setpoint holds boiler demand until the earliest next schedule entry. That hold is stored and survives a restart. Room demand sets the boiler the rest of the time: heat at the highest target among rooms still short of heat, capped by the central maximum, or off when every room is within 0.5°C of its target or above it. A missing room climate does not turn the boiler off. A dial change during a boiler write stops the rest of that write.
 
 ## Room schedules
 
@@ -37,6 +39,16 @@ Released builds auto-load `/abstract_thermostats/schedule-card.js` via the front
 type: custom:abstract-thermostats-schedule-card
 title: Room schedules
 # entity: climate.living_room   # optional default room
+```
+
+### Boiler card
+
+The boiler card reads recorder history for the room climates and the central climate. It plots the recorded boiler setpoint against the demand those rooms required. Shaded intervals are times the boiler stayed in heat while no room was short. The default window is seven days. No extra sensors are created.
+
+```yaml
+type: custom:abstract-thermostats-boiler-card
+# hours: 168
+# entry_id:   # only when more than one thermostat hub is loaded
 ```
 
 **Local test without an integration restart.** Copy the card into Home Assistant `config/www` (served as `/local/…`), add a Lovelace resource, and hard-refresh the browser after each edit:

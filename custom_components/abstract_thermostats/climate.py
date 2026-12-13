@@ -79,7 +79,12 @@ from .const import (
     TEMP_STEP,
     UPDATE_INTERVAL_SECONDS,
 )
-from .control_logic import observe_central_command
+from .central_hold import async_get_central_holds
+from .control_logic import (
+    CENTRAL_CONTROL,
+    KEY_HOLD_UNTIL,
+    observe_central_command,
+)
 from .controller import async_apply_room_control
 from .helpers import (
     async_persist_room_target,
@@ -164,7 +169,7 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
             acs=[],
             sensors=[],
             room_temp=None,
-            has_external=False,
+            has_room_sensor=False,
             temperature_source=SOURCE_NONE,
         )
 
@@ -182,7 +187,8 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         self._member_unsub: Callable[[], None] | None = None
         self._tracked: list[str] = []
         self._applying = False
-        # True while mirroring central/ESPHome HVAC mode onto this room climate.
+        self._pending_central_manual = False
+        # True while copying a manual central mode onto this room climate.
         self._syncing_from_central = False
 
     @property
@@ -237,7 +243,12 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         }
 
     def _schedule_owns_mode(self) -> bool:
-        """Return True when an active schedule with entries drives this room."""
+        """Return True when an active schedule with entries drives this room.
+
+        A room follows its active schedule until a manual change holds that
+        schedule. A room with no active schedule keeps the mode last set on
+        the room. Boiler demand does not change either path.
+        """
         store = async_get_schedule_store(self.hass)
         if store is None:
             return False
@@ -304,10 +315,8 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
             if stored is not None:
                 self._attr_native_target_temperature = stored
 
-            # Prefer the ESPHome-linked central climate mode when available.
-            # Active schedules own the room mode and skip the central mirror.
-            if not self._schedule_owns_mode():
-                self._absorb_central_hvac_mode()
+            # Restored mode is the room's manual path. Boiler demand mode is
+            # not copied on startup. A later manual central change is.
             self._refresh_from_members()
             self._retarget_listeners()
         except Exception:  # noqa: BLE001 — entity must remain available
@@ -503,11 +512,7 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         return mode
 
     def _absorb_central_hvac_mode(self) -> bool:
-        """Copy off/heat/cool/heat_cool from the central climate when it differs.
-
-        The ESPHome thermostat dial writes that entity; abstract room climates
-        mirror the same mode so HA shows what the dial shows.
-        """
+        """Copy a manual central mode onto a room that has no active schedule."""
         central = self._config.central_climate
         if not central:
             return False
@@ -580,14 +585,29 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         bucket = self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id)
         if not isinstance(bucket, dict):
             return "ignore"
-        control = bucket.setdefault("central_control", {})
-        return observe_central_command(
+        control = bucket.setdefault(CENTRAL_CONTROL, {})
+        kind = observe_central_command(
             control,
             mode=str(new_state.state),
             setpoint=self._central_setpoint(new_state),
             old_mode=str(old_state.state) if old_state is not None else None,
             old_setpoint=self._central_setpoint(old_state),
             next_boundary=self._next_central_hold_boundary(),
+            updated_at=new_state.last_updated,
+        )
+        if kind == "manual":
+            self._persist_central_hold(control)
+        return kind
+
+    def _persist_central_hold(self, control: dict) -> None:
+        """Store the boiler hold. Every room observes the same dial change."""
+        holds = async_get_central_holds(self.hass)
+        if holds is None:
+            return
+        expiry = control.get(KEY_HOLD_UNTIL)
+        holds.set_hold(
+            self._entry.entry_id,
+            expiry if isinstance(expiry, datetime) else None,
         )
 
     @callback
@@ -601,6 +621,8 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
                     new_state, event.data.get("old_state")
                 )
         if self._applying or self._syncing_from_central:
+            if central_kind == "manual":
+                self._pending_central_manual = True
             return
         if entity_id == self._config.central_climate:
             # Demand control writes the boiler itself. Only a dial or other
@@ -671,14 +693,13 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
         if await self._async_apply_schedule():
             return
 
-        mode_changed = False
-        if not self._schedule_owns_mode():
-            mode_changed = self._absorb_central_hvac_mode()
+        # Schedule apply owns scheduled rooms. An unscheduled room keeps its
+        # own mode; a manual dial change is applied from the central listener.
         self._refresh_from_members()
         if (
-            self._attr_hvac_mode != HVACMode.OFF
-            and self._attr_native_target_temperature is not None
-        ) or mode_changed:
+            self._attr_hvac_mode == HVACMode.OFF
+            or self._attr_native_target_temperature is not None
+        ):
             await self._async_apply()
             return
         self._retarget_listeners()
@@ -725,6 +746,13 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
             )
         finally:
             self._applying = False
+            if self._pending_central_manual:
+                self._pending_central_manual = False
+                self._entry.async_create_task(
+                    self.hass,
+                    self._async_central_mode_changed(),
+                    f"{DOMAIN}_mode_sync_{self._room.area_id}",
+                )
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         """Set Off, Heat, Cool, or Heat/Cool for this room."""
