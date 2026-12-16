@@ -61,6 +61,7 @@ from .control_logic import (
     KEY_EXPECTED,
     KEY_GENERATION,
     KEY_HOLD_DIRTY,
+    KEY_HOLD_UNTIL,
     KEY_INFLIGHT,
     KEY_WRITTEN_AT,
     MODE_HEAT,
@@ -76,6 +77,7 @@ from .control_logic import (
     demand_interrupted,
     heating_setpoint,
     hold_active,
+    hold_blocks_demand,
     reported_heating_setpoint,
     resolve_central_demand,
     room_needs_heat,
@@ -620,18 +622,16 @@ async def _async_apply_central_demand(
 ) -> SetpointAction | None:
     """Set the boiler from the rooms that are still short of heat.
 
-    A manual dial change recorded in the entry store holds this until the
-    next schedule boundary. An incomplete room list does not turn the boiler
-    off, because a missing room may still need heat.
+    A manual hold stands only while the boiler is already hotter than the
+    rooms require. Demand still turns it off when every room is satisfied,
+    and still raises it when a room is short of the live setpoint. An
+    incomplete room list does not turn the boiler off, because a missing
+    room may still need heat.
     """
     store = _central_store(hass, entry_id)
     if store is None or not config.central_climate:
         return None
     now = dt_util.now()
-    if hold_active(store, now):
-        return None
-    _persist_cleared_hold(hass, entry_id, store)
-
     mode, setpoint = resolve_central_demand(calls, config.raise_central_max)
     if mode == MODE_OFF and incomplete:
         return None
@@ -643,6 +643,12 @@ async def _async_apply_central_demand(
             str(live.state),
             attr_float(hass, config.central_climate, ATTR_TEMPERATURE),
         )
+    if hold_active(store, now) and hold_blocks_demand(live_command, desired):
+        return None
+    if hold_active(store, now):
+        store[KEY_HOLD_UNTIL] = None
+        store[KEY_HOLD_DIRTY] = True
+    _persist_cleared_hold(hass, entry_id, store)
     if commands_match(desired, live_command):
         store[KEY_APPLIED] = desired
         store[KEY_EXPECTED] = None

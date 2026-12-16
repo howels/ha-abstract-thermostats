@@ -34,6 +34,7 @@ RoomCall = logic.RoomCall
 resolve_central_demand = logic.resolve_central_demand
 observe_central_command = logic.observe_central_command
 hold_active = logic.hold_active
+hold_blocks_demand = logic.hold_blocks_demand
 reported_heating_setpoint = logic.reported_heating_setpoint
 setpoint_already_applied = logic.setpoint_already_applied
 classify_external_sensor = logic.classify_external_sensor
@@ -262,6 +263,21 @@ class CentralHoldTests(unittest.TestCase):
         store["generation"] = 1
         store["hold_until"] = now + timedelta(hours=2)
         self.assertTrue(logic.demand_interrupted(store, 0, now))
+
+
+class HoldBlocksDemandTests(unittest.TestCase):
+    def test_heat_while_satisfied_does_not_block(self) -> None:
+        self.assertFalse(hold_blocks_demand(("heat", 20.5), ("off", None)))
+
+    def test_setpoint_below_a_short_room_does_not_block(self) -> None:
+        self.assertFalse(hold_blocks_demand(("heat", 18.0), ("heat", 20.5)))
+
+    def test_boiler_off_does_not_block_a_short_room(self) -> None:
+        self.assertFalse(hold_blocks_demand(("off", 20.5), ("heat", 20.5)))
+
+    def test_hotter_than_demand_blocks(self) -> None:
+        self.assertTrue(hold_blocks_demand(("heat", 22.0), ("heat", 20.5)))
+        self.assertFalse(hold_blocks_demand(("heat", 20.5), ("heat", 20.5)))
 
 
 class ValveReportTests(unittest.TestCase):

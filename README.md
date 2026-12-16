@@ -21,7 +21,7 @@ Empty **Radiator valves** / **Air conditioning** selectors on that automation ar
 
 A room with an active schedule follows that schedule until a manual change. The hold lasts until the next schedule entry. A room with no active schedule keeps the mode last set on that room. A manual change of the central mode is copied onto every room. Boiler demand does not change room mode.
 
-A manual change of the central heating mode or setpoint holds boiler demand until the earliest next schedule entry. That hold is stored and survives a restart. Room demand sets the boiler the rest of the time: heat at the highest target among rooms still short of heat, capped by the central maximum, or off when every room is within 0.5°C of its target or above it. A missing room climate does not turn the boiler off. A dial change during a boiler write stops the rest of that write.
+A manual change of the central heating mode or setpoint is stored until the earliest next schedule entry and survives a restart. The hold stops demand only while the boiler is already in heat above the setpoint the rooms require. Demand still turns the boiler off when every room is within 0.5°C of its target or above it, and still raises it when a room is short of the live setpoint. The heat command is the highest of those targets, capped by the central maximum. A missing room climate does not turn the boiler off. A dial change during a boiler write stops the rest of that write.
 
 ## Room schedules
 

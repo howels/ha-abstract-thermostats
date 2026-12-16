@@ -80,12 +80,14 @@
           : `<p class="message">Loading the last week.</p>`;
       root.innerHTML = `
         <h3>Boiler command from the rooms</h3>
+        <p class="description">The setpoint the rooms required, and the boiler setpoint that was recorded.</p>
         <p class="headline">${this._escape(headline)}</p>
         ${message}
         ${chart}
         <div class="legend">
           <span><i class="swatch demand"></i>Calculated demand</span>
           <span><i class="swatch recorded"></i>Recorded boiler</span>
+          <span><i class="swatch shade"></i>In heat while no room was short</span>
         </div>
       `;
     }
@@ -159,7 +161,7 @@
         );
       }
       return `
-        <svg class="chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="Recorded boiler setpoint and calculated demand">
+        <svg class="chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="Recorded boiler setpoint, calculated demand, and intervals in heat while no room was short">
           ${shades.join("")}
           ${yTicks.join("")}
           ${xTicks.join("")}
@@ -209,18 +211,23 @@
         style.textContent = `
           ha-card { padding: 16px; }
           h3 { margin: 0 0 4px; font-size: 1.1rem; font-weight: 500; }
+          .description { margin: 0 0 4px; color: var(--primary-text-color); }
           .headline, .message { margin: 0 0 12px; color: var(--secondary-text-color); }
           .chart { width: 100%; height: auto; display: block; }
           .shade { fill: color-mix(in srgb, var(--primary-text-color) 14%, transparent); }
           .grid { stroke: var(--divider-color); stroke-width: 1; }
           .tick { fill: var(--secondary-text-color); font-size: 11px; }
           .series { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
-          .series.demand { stroke: var(--accent-color, var(--primary-color)); }
-          .series.recorded { stroke: var(--state-climate-heat-color, var(--info-color, var(--primary-color))); }
-          .legend { display: flex; gap: 16px; margin-top: 8px; color: var(--primary-text-color); font-size: 0.85rem; }
+          .series.demand { stroke: var(--green-color, #2e7d32); }
+          .series.recorded { stroke: var(--orange-color, #ef6c00); }
+          .legend { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 8px; color: var(--primary-text-color); font-size: 0.85rem; }
           .swatch { display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: -1px; }
-          .swatch.demand { background: var(--accent-color, var(--primary-color)); }
-          .swatch.recorded { background: var(--state-climate-heat-color, var(--info-color, var(--primary-color))); }
+          .swatch.demand { background: var(--green-color, #2e7d32); }
+          .swatch.recorded { background: var(--orange-color, #ef6c00); }
+          .swatch.shade {
+            background: color-mix(in srgb, var(--primary-text-color) 14%, transparent);
+            box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary-text-color) 35%, transparent);
+          }
         `;
         this.prepend(style);
         this.append(card);
@@ -247,7 +254,7 @@
       type: CARD_TYPE,
       name: "Abstract Thermostats Boiler Card",
       description:
-        "Last week of boiler setpoint against the room demand, with hours the boiler stayed on after every room was satisfied.",
+        "The setpoint the rooms required, and the boiler setpoint that was recorded.",
     });
   }
 })();

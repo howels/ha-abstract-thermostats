@@ -316,6 +316,24 @@ def commands_match(
     return abs(left[1] - right[1]) < SETPOINT_TOLERANCE
 
 
+def hold_blocks_demand(
+    live: tuple[str, float | None] | None,
+    demand: tuple[str, float | None],
+) -> bool:
+    """Return True when a manual hold should stop demand from writing.
+
+    The hold stands only while the boiler is already in heat at a setpoint
+    above the rooms' current demand. Demand still turns the boiler off when
+    no room is short, and still raises it when the live setpoint is lower
+    than the room that is short.
+    """
+    if demand[0] != MODE_HEAT or demand[1] is None:
+        return False
+    if live is None or live[0] != MODE_HEAT or live[1] is None:
+        return False
+    return live[1] >= demand[1] + SETPOINT_TOLERANCE
+
+
 def _setpoint_close(left: float | None, right: float | None) -> bool:
     if left is None or right is None:
         return left is None and right is None
