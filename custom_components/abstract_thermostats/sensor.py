@@ -43,6 +43,7 @@ from .const import (
     ATTR_SETPOINTS,
     ATTR_TEMPERATURE_SENSOR_ENTITY_IDS,
     DOMAIN,
+    HEAT_ROUTE_HELP,
     ROOM_ICON_MDI,
     SOURCE_LABELS,
     UPDATE_INTERVAL_SECONDS,
@@ -50,6 +51,7 @@ from .const import (
 from .helpers import read_room_target, room_targets_entity_id, tracked_member_entity_ids
 from .members import build_room_detail
 from .models import ClimateUnitReading, RoomDetail
+from .route_device import heat_route_device_info, stored_heat_route
 
 
 async def async_setup_entry(
@@ -63,6 +65,16 @@ async def async_setup_entry(
     for room in config.rooms:
         monitor = RoomSensorMonitor(hass, entry, config, room)
         entities.extend(monitor.build_entities())
+    device = heat_route_device_info(entry.entry_id)
+    entities.extend(
+        (
+            RouteSensor(entry, device),
+            GasHeatPriceSensor(entry, device),
+            ElectricHeatPriceSensor(entry, device),
+            CoefficientSensor(entry, device),
+            BreakEvenSensor(entry, device),
+        )
+    )
     async_add_entities(entities)
 
 
@@ -112,6 +124,7 @@ class RoomSensorMonitor:
             RoomIconSensor(self, device_info),
             TemperatureSourceSensor(self, device_info),
             RoomHvacActionSensor(self, device_info),
+            RoomHeatSourceSensor(self, device_info),
         ]
         return list(self._sensors)
 
@@ -487,3 +500,158 @@ def _climate_group_attrs(
             unit.entity_id: unit.hvac_action for unit in units if unit.hvac_action
         },
     }
+
+
+class RoomHeatSourceSensor(AbstractRoomSensor):
+    """Gas, electric, or idle for this room. Recorded, so the chart can read it."""
+
+    _attr_entity_category = None
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["gas", "electric", "idle"]
+
+    def __init__(self, monitor: RoomSensorMonitor, device_info: DeviceInfo) -> None:
+        super().__init__(monitor, device_info, key="heat_source")
+
+    @property
+    def native_value(self) -> str | None:
+        decision = stored_heat_route(self.hass, self._monitor.entry.entry_id)
+        if decision is None:
+            return None
+        routes = getattr(decision, "room_routes", None)
+        if not isinstance(routes, dict):
+            return None
+        value = routes.get(self._monitor.room.area_id)
+        return value if isinstance(value, str) else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, str]:
+        return {"help": HEAT_ROUTE_HELP["heat_source"]}
+
+
+class _HeatRouteEntity(SensorEntity):
+    """A sensor on the Heat route device, refreshed with the control loop."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+
+    def __init__(self, entry: ConfigEntry, device_info: DeviceInfo, key: str) -> None:
+        self._entry = entry
+        self._key = key
+        self._attr_translation_key = key
+        self._attr_unique_id = f"{entry.entry_id}_heat_route_{key}"
+        self._attr_device_info = device_info
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            async_track_time_interval(
+                self.hass,
+                self._async_tick,
+                timedelta(seconds=UPDATE_INTERVAL_SECONDS),
+            )
+        )
+
+    @callback
+    def _async_tick(self, _now: Any) -> None:
+        self.async_write_ha_state()
+
+    def _decision(self) -> Any:
+        return stored_heat_route(self.hass, self._entry.entry_id)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, str]:
+        return {"help": HEAT_ROUTE_HELP[self._key]}
+
+
+class RouteSensor(_HeatRouteEntity):
+    """House route: gas, electric, or idle."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["gas", "electric", "idle"]
+
+    def __init__(self, entry: ConfigEntry, device_info: DeviceInfo) -> None:
+        super().__init__(entry, device_info, "route")
+
+    @property
+    def native_value(self) -> str | None:
+        decision = self._decision()
+        route = getattr(decision, "route", None)
+        return route if isinstance(route, str) else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        decision = self._decision()
+        attributes: dict[str, Any] = {"help": HEAT_ROUTE_HELP["route"]}
+        if decision is None:
+            return attributes
+        attributes["reason"] = decision.reason
+        attributes["held"] = decision.held
+        attributes["cheaper"] = decision.cheaper
+        attributes["forced_by"] = decision.forced_by
+        attributes["missing"] = list(decision.missing)
+        attributes["short_rooms"] = list(decision.short_rooms)
+        return attributes
+
+
+class _PriceSensor(_HeatRouteEntity):
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = "GBP/kWh"
+    _attr_suggested_display_precision = 4
+
+    def __init__(self, entry: ConfigEntry, device_info: DeviceInfo, key: str, field: str) -> None:
+        super().__init__(entry, device_info, key)
+        self._field = field
+
+    @property
+    def native_value(self) -> float | None:
+        decision = self._decision()
+        value = getattr(decision, self._field, None)
+        return float(value) if isinstance(value, (int, float)) else None
+
+
+class GasHeatPriceSensor(_PriceSensor):
+    def __init__(self, entry: ConfigEntry, device_info: DeviceInfo) -> None:
+        super().__init__(entry, device_info, "gas_heat_price", "gas_heat_price")
+
+
+class ElectricHeatPriceSensor(_PriceSensor):
+    def __init__(self, entry: ConfigEntry, device_info: DeviceInfo) -> None:
+        super().__init__(entry, device_info, "electric_heat_price", "electric_heat_price")
+
+
+class _CoefficientSensor(_HeatRouteEntity):
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 2
+
+    def __init__(self, entry: ConfigEntry, device_info: DeviceInfo, key: str, field: str) -> None:
+        super().__init__(entry, device_info, key)
+        self._field = field
+
+    @property
+    def native_value(self) -> float | None:
+        decision = self._decision()
+        value = getattr(decision, self._field, None)
+        return float(value) if isinstance(value, (int, float)) else None
+
+
+class CoefficientSensor(_CoefficientSensor):
+    def __init__(self, entry: ConfigEntry, device_info: DeviceInfo) -> None:
+        super().__init__(entry, device_info, "coefficient_of_performance", "coefficient")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        decision = self._decision()
+        attributes: dict[str, Any] = {"help": HEAT_ROUTE_HELP[self._key]}
+        if decision is None:
+            return attributes
+        attributes["cop_by_room"] = {
+            area: round(value, 2) for area, value in decision.cop_by_room.items()
+        }
+        attributes["frost_applied"] = round(decision.frost_applied, 3)
+        attributes["capped"] = decision.capped
+        return attributes
+
+
+class BreakEvenSensor(_CoefficientSensor):
+    def __init__(self, entry: ConfigEntry, device_info: DeviceInfo) -> None:
+        super().__init__(entry, device_info, "break_even_coefficient", "break_even")

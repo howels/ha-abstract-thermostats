@@ -35,9 +35,11 @@ from .const import (
     CONF_AC_POLICY,
     CONF_AUTOMATION_ENTITY_ID,
     CONF_CENTRAL_CLIMATE,
+    CONF_ELECTRICITY_RATE,
     CONF_EXCLUDE_LABEL,
     CONF_EXTRA_DIAL_DEVICE_IDS,
     CONF_FEELS_LIKE,
+    CONF_GAS_RATE,
     CONF_LIMIT_TRVS_TO_CENTRAL,
     CONF_OUTDOOR_HUMIDITY,
     CONF_OUTDOOR_TEMPERATURE,
@@ -180,6 +182,13 @@ def _policy_schema(defaults: dict[str, Any]) -> vol.Schema:
             ): _optional_entity("sensor"),
             vol.Optional(
                 CONF_FEELS_LIKE, default=defaults.get(CONF_FEELS_LIKE, "")
+            ): _optional_entity("sensor"),
+            vol.Optional(
+                CONF_ELECTRICITY_RATE,
+                default=defaults.get(CONF_ELECTRICITY_RATE, ""),
+            ): _optional_entity("sensor"),
+            vol.Optional(
+                CONF_GAS_RATE, default=defaults.get(CONF_GAS_RATE, "")
             ): _optional_entity("sensor"),
         }
     )
@@ -478,6 +487,12 @@ class AbstractThermostatsOptionsFlow(OptionsFlowWithReload):
                 ),
                 CONF_FEELS_LIKE: _normalise_optional_entity(
                     user_input.get(CONF_FEELS_LIKE)
+                ),
+                CONF_ELECTRICITY_RATE: _normalise_optional_entity(
+                    user_input.get(CONF_ELECTRICITY_RATE)
+                ),
+                CONF_GAS_RATE: _normalise_optional_entity(
+                    user_input.get(CONF_GAS_RATE)
                 ),
             }
             new_data = {**dict(self.config_entry.data), **policy_patch}

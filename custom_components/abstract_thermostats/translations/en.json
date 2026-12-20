@@ -47,7 +47,15 @@
       },
       "policy": {
         "title": "Policy and weather",
-        "description": "Central heating limits, AC behaviour, runaway guard, and outdoor weather sources for every linked screen."
+        "description": "Central heating limits, AC behaviour, runaway guard, and outdoor weather sources for every linked screen.",
+        "data": {
+          "electricity_rate": "Electricity rate",
+          "gas_rate": "Gas rate"
+        },
+        "data_description": {
+          "electricity_rate": "The sensor for the electricity price you are paying now, in pounds per kilowatt-hour. Choose the supplier's current rate. Do not choose a standing charge or a running total of money spent.",
+          "gas_rate": "The sensor for the gas price you are paying now, in pounds per kilowatt-hour. Do not choose a cubic-metre reading."
+        }
       },
       "screens": {
         "title": "Screens",
@@ -163,6 +171,53 @@
       },
       "hvac_action": {
         "name": "Action"
+      },
+      "heat_source": {
+        "name": "Heat source"
+      },
+      "route": {
+        "name": "Route"
+      },
+      "gas_heat_price": {
+        "name": "Gas heat price"
+      },
+      "electric_heat_price": {
+        "name": "Electric heat price"
+      },
+      "coefficient_of_performance": {
+        "name": "Coefficient of performance"
+      },
+      "break_even_coefficient": {
+        "name": "Break-even coefficient"
+      }
+    },
+    "number": {
+      "rated_cop": {
+        "name": "Rated coefficient of performance"
+      },
+      "rated_indoor_temperature": {
+        "name": "Rated indoor temperature"
+      },
+      "rated_outdoor_temperature": {
+        "name": "Rated outdoor temperature"
+      },
+      "cop_cap": {
+        "name": "Coefficient of performance cap"
+      },
+      "frost_factor": {
+        "name": "Frost factor"
+      },
+      "frost_lower": {
+        "name": "Frost band lower"
+      },
+      "frost_upper": {
+        "name": "Frost band upper"
+      },
+      "boiler_efficiency": {
+        "name": "Boiler efficiency"
+      },
+      "switch_margin": {
+        "name": "Switch margin"
       }
     }
   }

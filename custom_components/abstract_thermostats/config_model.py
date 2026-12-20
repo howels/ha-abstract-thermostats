@@ -13,24 +13,44 @@ from .const import (
     CONF_CENTRAL_CLIMATE,
     CONF_EXCLUDE_LABEL,
     CONF_EXTRA_DIAL_DEVICE_IDS,
+    CONF_BOILER_EFFICIENCY,
+    CONF_COP_CAP,
+    CONF_ELECTRICITY_RATE,
     CONF_FEELS_LIKE,
+    CONF_FROST_FACTOR,
+    CONF_FROST_LOWER,
+    CONF_FROST_UPPER,
+    CONF_GAS_RATE,
     CONF_LIMIT_TRVS_TO_CENTRAL,
     CONF_OUTDOOR_HUMIDITY,
     CONF_OUTDOOR_TEMPERATURE,
     CONF_RAISE_CENTRAL,
     CONF_RAISE_CENTRAL_MAX,
+    CONF_RATED_COP,
+    CONF_RATED_INDOOR_TEMPERATURE,
+    CONF_RATED_OUTDOOR_TEMPERATURE,
     CONF_ROOMS,
     CONF_RUNAWAY_GUARD,
     CONF_RUNAWAY_GUARD_TOLERANCE,
+    CONF_SWITCH_MARGIN,
     CONF_THERMOSTAT_DEVICE_ID,
     CONF_WEATHER_ENTITY,
     DEFAULT_AC_ASSIST_GAP,
     DEFAULT_AC_POLICY,
+    DEFAULT_BOILER_EFFICIENCY,
     DEFAULT_CENTRAL_CLIMATE,
     DEFAULT_COOL_MAX_OFFSET,
+    DEFAULT_COP_CAP,
+    DEFAULT_FROST_FACTOR,
+    DEFAULT_FROST_LOWER_C,
+    DEFAULT_FROST_UPPER_C,
     DEFAULT_HEAT_MAX_OFFSET,
     DEFAULT_RAISE_CENTRAL_MAX,
+    DEFAULT_RATED_COP,
+    DEFAULT_RATED_INDOOR_C,
+    DEFAULT_RATED_OUTDOOR_C,
     DEFAULT_RUNAWAY_TOLERANCE,
+    DEFAULT_SWITCH_MARGIN,
 )
 
 
@@ -116,6 +136,17 @@ class ThermostatConfig:
     automation_entity_id: str | None = None
     blueprint_path: str | None = None
     extra_dial_device_ids: tuple[str, ...] = ()
+    electricity_rate: str = ""
+    gas_rate: str = ""
+    rated_cop: float = DEFAULT_RATED_COP
+    rated_indoor_c: float = DEFAULT_RATED_INDOOR_C
+    rated_outdoor_c: float = DEFAULT_RATED_OUTDOOR_C
+    cop_cap: float = DEFAULT_COP_CAP
+    frost_factor: float = DEFAULT_FROST_FACTOR
+    frost_lower_c: float = DEFAULT_FROST_LOWER_C
+    frost_upper_c: float = DEFAULT_FROST_UPPER_C
+    boiler_efficiency: float = DEFAULT_BOILER_EFFICIENCY
+    switch_margin_percent: float = DEFAULT_SWITCH_MARGIN
 
 
 def default_policy_fields() -> dict[str, Any]:
@@ -135,6 +166,17 @@ def default_policy_fields() -> dict[str, Any]:
         CONF_OUTDOOR_TEMPERATURE: "",
         CONF_OUTDOOR_HUMIDITY: "",
         CONF_FEELS_LIKE: "",
+        CONF_ELECTRICITY_RATE: "",
+        CONF_GAS_RATE: "",
+        CONF_RATED_COP: DEFAULT_RATED_COP,
+        CONF_RATED_INDOOR_TEMPERATURE: DEFAULT_RATED_INDOOR_C,
+        CONF_RATED_OUTDOOR_TEMPERATURE: DEFAULT_RATED_OUTDOOR_C,
+        CONF_COP_CAP: DEFAULT_COP_CAP,
+        CONF_FROST_FACTOR: DEFAULT_FROST_FACTOR,
+        CONF_FROST_LOWER: DEFAULT_FROST_LOWER_C,
+        CONF_FROST_UPPER: DEFAULT_FROST_UPPER_C,
+        CONF_BOILER_EFFICIENCY: DEFAULT_BOILER_EFFICIENCY,
+        CONF_SWITCH_MARGIN: DEFAULT_SWITCH_MARGIN,
     }
 
 
@@ -203,6 +245,17 @@ def config_to_entry_data(config: ThermostatConfig) -> dict[str, Any]:
     data[CONF_OUTDOOR_TEMPERATURE] = config.outdoor_temperature
     data[CONF_OUTDOOR_HUMIDITY] = config.outdoor_humidity
     data[CONF_FEELS_LIKE] = config.feels_like
+    data[CONF_ELECTRICITY_RATE] = config.electricity_rate
+    data[CONF_GAS_RATE] = config.gas_rate
+    data[CONF_RATED_COP] = config.rated_cop
+    data[CONF_RATED_INDOOR_TEMPERATURE] = config.rated_indoor_c
+    data[CONF_RATED_OUTDOOR_TEMPERATURE] = config.rated_outdoor_c
+    data[CONF_COP_CAP] = config.cop_cap
+    data[CONF_FROST_FACTOR] = config.frost_factor
+    data[CONF_FROST_LOWER] = config.frost_lower_c
+    data[CONF_FROST_UPPER] = config.frost_upper_c
+    data[CONF_BOILER_EFFICIENCY] = config.boiler_efficiency
+    data[CONF_SWITCH_MARGIN] = config.switch_margin_percent
     if config.thermostat_device_id:
         data[CONF_THERMOSTAT_DEVICE_ID] = config.thermostat_device_id
     data[CONF_EXTRA_DIAL_DEVICE_IDS] = list(config.extra_dial_device_ids)
@@ -252,6 +305,25 @@ def config_from_entry_data(data: dict[str, Any]) -> ThermostatConfig:
         outdoor_humidity=as_str(data.get(CONF_OUTDOOR_HUMIDITY)),
         feels_like=as_str(data.get(CONF_FEELS_LIKE)),
         automation_entity_id=as_str(data.get(CONF_AUTOMATION_ENTITY_ID)) or None,
+        electricity_rate=as_str(data.get(CONF_ELECTRICITY_RATE)),
+        gas_rate=as_str(data.get(CONF_GAS_RATE)),
+        rated_cop=_as_float(data.get(CONF_RATED_COP), DEFAULT_RATED_COP),
+        rated_indoor_c=_as_float(
+            data.get(CONF_RATED_INDOOR_TEMPERATURE), DEFAULT_RATED_INDOOR_C
+        ),
+        rated_outdoor_c=_as_float(
+            data.get(CONF_RATED_OUTDOOR_TEMPERATURE), DEFAULT_RATED_OUTDOOR_C
+        ),
+        cop_cap=_as_float(data.get(CONF_COP_CAP), DEFAULT_COP_CAP),
+        frost_factor=_as_float(data.get(CONF_FROST_FACTOR), DEFAULT_FROST_FACTOR),
+        frost_lower_c=_as_float(data.get(CONF_FROST_LOWER), DEFAULT_FROST_LOWER_C),
+        frost_upper_c=_as_float(data.get(CONF_FROST_UPPER), DEFAULT_FROST_UPPER_C),
+        boiler_efficiency=_as_float(
+            data.get(CONF_BOILER_EFFICIENCY), DEFAULT_BOILER_EFFICIENCY
+        ),
+        switch_margin_percent=_as_float(
+            data.get(CONF_SWITCH_MARGIN), DEFAULT_SWITCH_MARGIN
+        ),
     )
 
 

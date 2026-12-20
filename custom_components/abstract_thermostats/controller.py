@@ -66,10 +66,19 @@ from .control_logic import (
     KEY_WRITTEN_AT,
     MODE_HEAT,
     MODE_OFF,
+    REASON_HELD,
+    REASON_NO_SPLIT,
+    REASON_PRICE,
+    ROUTE_ELECTRIC,
+    ROUTE_GAS,
     SETPOINT_TOLERANCE,
+    HeatRoom,
+    HeatRouteDecision,
     RoomCall,
     SATISFIED_MARGIN,
     ac_heat_should_stop,
+    calls_for_boiler,
+    choose_heat_route,
     clamp,
     classify_external_sensor,
     commands_match,
@@ -83,6 +92,7 @@ from .control_logic import (
     room_needs_heat,
     setpoint_already_applied,
 )
+from .route_device import HEAT_ROUTE_STATE, rating_from_config
 from .members import (
     aggregate_hvac_action,
     attr_float,
@@ -344,6 +354,180 @@ async def _async_command_setpoint(
     )
 
 
+_ROUTE_TAKES_OVER = frozenset({REASON_PRICE, REASON_HELD, REASON_NO_SPLIT})
+
+
+def _sensor_number(hass: HomeAssistant, entity_id: str) -> float | None:
+    """Return a non-negative sensor state, or None when it cannot be used."""
+    if not entity_id:
+        return None
+    state = hass.states.get(entity_id)
+    if state is None or state.state in ("unavailable", "unknown", None, ""):
+        return None
+    try:
+        value = float(state.state)
+    except (TypeError, ValueError):
+        return None
+    if value < 0:
+        return None
+    return value
+
+
+def _heat_rooms(
+    hass: HomeAssistant,
+    config: ThermostatBlueprintConfig,
+    *,
+    entry_id: str,
+    area_id: str,
+    mode: str,
+    requested: float,
+    room_temp: float | None,
+    has_heat_pump: bool,
+) -> tuple[list[HeatRoom], bool]:
+    """Return every room the fuel comparison can see, and whether one is missing."""
+    registry = er.async_get(hass)
+    rooms: list[HeatRoom] = []
+    missing = False
+    for other in config.rooms:
+        if other.area_id == area_id:
+            rooms.append(
+                HeatRoom(
+                    area_id,
+                    RoomCall(mode=mode, requested=requested, room_temp=room_temp),
+                    has_heat_pump,
+                )
+            )
+            continue
+        entity_id = registry.async_get_entity_id(
+            CLIMATE_DOMAIN, DOMAIN, f"{entry_id}_{other.area_id}"
+        )
+        if entity_id is None:
+            missing = True
+            continue
+        call = _room_call_from_state(hass.states.get(entity_id))
+        if call is None:
+            missing = True
+            continue
+        rooms.append(HeatRoom(other.area_id, call, bool(other.acs)))
+    return rooms, missing
+
+
+def _store_heat_route(
+    hass: HomeAssistant,
+    config: ThermostatBlueprintConfig,
+    entry_id: str,
+    rooms: list[HeatRoom],
+) -> HeatRouteDecision:
+    """Price the circuit and keep the decision where the sensors read it."""
+    bucket = hass.data[DOMAIN][entry_id]
+    previous_decision = bucket.get(HEAT_ROUTE_STATE)
+    previous = None
+    if isinstance(previous_decision, HeatRouteDecision) and previous_decision.route in (
+        ROUTE_GAS,
+        ROUTE_ELECTRIC,
+    ):
+        previous = previous_decision.route
+    decision = choose_heat_route(
+        rooms,
+        electricity_rate=_sensor_number(hass, config.electricity_rate),
+        gas_rate=_sensor_number(hass, config.gas_rate),
+        outdoor_c=_sensor_number(hass, config.outdoor_temperature),
+        rating=rating_from_config(config),
+        previous=previous,
+    )
+    bucket[HEAT_ROUTE_STATE] = decision
+    return decision
+
+
+async def _async_apply_heat_pump(
+    hass: HomeAssistant,
+    members: RoomMembers,
+    *,
+    requested: float,
+    room_temp: float | None,
+) -> list[SetpointAction]:
+    """Heat this room with its split and keep the radiator valve shut."""
+    actions: list[SetpointAction] = []
+    for entity_id in members.trvs:
+        state = hass.states.get(entity_id)
+        if is_missing(state) or is_inactive(state) or is_off(state):
+            continue
+        if await _async_set_hvac_mode(hass, entity_id, HVACMode.OFF):
+            actions.append(
+                SetpointAction(
+                    entity_id=entity_id,
+                    role=ROLE_RADIATOR_VALVE,
+                    action=ACTION_SET_HVAC_MODE,
+                    mode=HVACMode.OFF,
+                    reason="Heat pump route: radiator valve off",
+                )
+            )
+
+    if room_temp is not None and ac_heat_should_stop(room_temp, requested):
+        for entity_id in members.acs:
+            state = hass.states.get(entity_id)
+            if state is None or state.state != HVACMode.HEAT:
+                continue
+            if await _async_set_hvac_mode(hass, entity_id, HVACMode.OFF):
+                actions.append(
+                    SetpointAction(
+                        entity_id=entity_id,
+                        role=ROLE_AIR_CONDITIONING,
+                        action=ACTION_SET_HVAC_MODE,
+                        mode=HVACMode.OFF,
+                        reason=(
+                            f"room {room_temp:.1f}°C is ≥{SATISFIED_MARGIN:.1f}°C "
+                            f"above target {requested:.1f}°C: stop AC heat"
+                        ),
+                    )
+                )
+        return actions
+
+    for entity_id in members.acs:
+        state = hass.states.get(entity_id)
+        if is_missing(state) or not supports_mode(hass, entity_id, HVACMode.HEAT):
+            continue
+        if state is None or state.state != HVACMode.HEAT:
+            if not await _async_set_hvac_mode(hass, entity_id, HVACMode.HEAT):
+                continue
+        min_t, max_t = _unit_limits(hass, entity_id, AC_DEFAULT_MIN, AC_DEFAULT_MAX)
+        setpoint = clamp(requested, min_t, max_t)
+        actions.append(
+            await _async_command_setpoint(
+                hass,
+                entity_id,
+                setpoint,
+                role=ROLE_AIR_CONDITIONING,
+                mode=HVACMode.HEAT,
+                reason="Heat pump route: electricity is the cheaper warmth",
+            )
+        )
+    return actions
+
+
+async def _async_release_heat_pump(
+    hass: HomeAssistant,
+    members: RoomMembers,
+) -> list[SetpointAction]:
+    """Turn a heat-mode split off when the boiler is the source for this room."""
+    actions: list[SetpointAction] = []
+    for entity_id in members.acs:
+        state = hass.states.get(entity_id)
+        if state is None or state.state != HVACMode.HEAT:
+            continue
+        if await _async_set_hvac_mode(hass, entity_id, HVACMode.OFF):
+            actions.append(
+                SetpointAction(
+                    entity_id=entity_id,
+                    role=ROLE_AIR_CONDITIONING,
+                    action=ACTION_SET_HVAC_MODE,
+                    mode=HVACMode.OFF,
+                    reason="Boiler route: heat pump off",
+                )
+            )
+    return actions
+
+
 async def _async_apply_heat(
     hass: HomeAssistant,
     room: RoomConfig,
@@ -584,34 +768,6 @@ def _room_call_from_state(state: object) -> RoomCall | None:
     return RoomCall(mode=str(state.state), requested=requested, room_temp=room_temp)
 
 
-def _other_room_calls(
-    hass: HomeAssistant,
-    config: ThermostatBlueprintConfig,
-    *,
-    entry_id: str,
-    area_id: str,
-) -> tuple[list[RoomCall], bool]:
-    """Return calls for the other rooms, and whether any room climate is missing."""
-    registry = er.async_get(hass)
-    calls: list[RoomCall] = []
-    missing = False
-    for other in config.rooms:
-        if other.area_id == area_id:
-            continue
-        entity_id = registry.async_get_entity_id(
-            CLIMATE_DOMAIN, DOMAIN, f"{entry_id}_{other.area_id}"
-        )
-        if entity_id is None:
-            missing = True
-            continue
-        call = _room_call_from_state(hass.states.get(entity_id))
-        if call is None:
-            missing = True
-            continue
-        calls.append(call)
-    return calls, missing
-
-
 async def _async_apply_central_demand(
     hass: HomeAssistant,
     config: ThermostatBlueprintConfig,
@@ -751,15 +907,27 @@ async def async_apply_room_control(
     central_target = attr_float(hass, config.central_climate, ATTR_TEMPERATURE) or 0.0
     central_on = not is_inactive(central_state)
     demand_cap: float | None = None
+    heat_source = ROUTE_GAS
+    route_active = False
 
     if entry_id is not None:
-        others, incomplete = _other_room_calls(
-            hass, config, entry_id=entry_id, area_id=room.area_id
+        heat_rooms, incomplete = _heat_rooms(
+            hass,
+            config,
+            entry_id=entry_id,
+            area_id=room.area_id,
+            mode=str(mode),
+            requested=requested,
+            room_temp=room_temp,
+            has_heat_pump=bool(room.acs) or bool(members.acs),
         )
-        calls = [
-            RoomCall(mode=str(mode), requested=requested, room_temp=room_temp),
-            *others,
-        ]
+        decision = _store_heat_route(hass, config, entry_id, heat_rooms)
+        route_active = decision.reason in _ROUTE_TAKES_OVER
+        if route_active:
+            heat_source = decision.room_routes.get(room.area_id, ROUTE_GAS)
+            calls = calls_for_boiler(heat_rooms, decision)
+        else:
+            calls = [item.call for item in heat_rooms]
         raised = await _async_apply_central_demand(
             hass,
             config,
@@ -805,7 +973,26 @@ async def async_apply_room_control(
         )
     )
 
-    if allow_heat:
+    if allow_heat and route_active and heat_source == ROUTE_ELECTRIC:
+        actions.extend(
+            await _async_apply_heat_pump(
+                hass,
+                members,
+                requested=requested,
+                room_temp=room_temp,
+            )
+        )
+    elif allow_heat:
+        if route_active and heat_source == ROUTE_GAS:
+            assist = (
+                config.ac_assist
+                and config.ac_policy != AC_POLICY_IGNORE
+                and requested > trv_cap
+                and room_temp is not None
+                and room_temp < requested - config.ac_assist_gap
+            )
+            if not assist:
+                actions.extend(await _async_release_heat_pump(hass, members))
         actions.extend(
             await _async_apply_heat(
                 hass,

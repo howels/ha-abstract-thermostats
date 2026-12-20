@@ -7,7 +7,12 @@ from typing import Final
 from homeassistant.const import Platform
 
 DOMAIN: Final = "abstract_thermostats"
-PLATFORMS: Final = [Platform.TEXT, Platform.CLIMATE, Platform.SENSOR]
+PLATFORMS: Final = [
+    Platform.TEXT,
+    Platform.CLIMATE,
+    Platform.SENSOR,
+    Platform.NUMBER,
+]
 
 CONF_AUTOMATION_ENTITY_ID: Final = "automation_entity_id"
 CONF_THERMOSTAT_DEVICE_ID: Final = "thermostat_device_id"
@@ -27,6 +32,17 @@ CONF_WEATHER_ENTITY: Final = "weather_entity"
 CONF_OUTDOOR_TEMPERATURE: Final = "outdoor_temperature"
 CONF_OUTDOOR_HUMIDITY: Final = "outdoor_humidity"
 CONF_FEELS_LIKE: Final = "feels_like"
+CONF_ELECTRICITY_RATE: Final = "electricity_rate"
+CONF_GAS_RATE: Final = "gas_rate"
+CONF_RATED_COP: Final = "rated_cop"
+CONF_RATED_INDOOR_TEMPERATURE: Final = "rated_indoor_temperature"
+CONF_RATED_OUTDOOR_TEMPERATURE: Final = "rated_outdoor_temperature"
+CONF_COP_CAP: Final = "cop_cap"
+CONF_FROST_FACTOR: Final = "frost_factor"
+CONF_FROST_LOWER: Final = "frost_lower"
+CONF_FROST_UPPER: Final = "frost_upper"
+CONF_BOILER_EFFICIENCY: Final = "boiler_efficiency"
+CONF_SWITCH_MARGIN: Final = "switch_margin"
 SERVICE_POPULATE_ROOM_SELECTORS: Final = "populate_room_selectors"
 SERVICE_SET_ROOM_SCHEDULES: Final = "set_room_schedules"
 SERVICE_UPSERT_SCHEDULE: Final = "upsert_schedule"
@@ -111,6 +127,94 @@ DEFAULT_RUNAWAY_TOLERANCE: Final = 0.5
 DEFAULT_AC_POLICY: Final = "adjust_running"
 DEFAULT_CENTRAL_CLIMATE: Final = "climate.central_heating"
 DEFAULT_TARGET_TEMP: Final = 20.0
+# Generic heat-pump anchor. A particular outdoor unit is entered on the device.
+DEFAULT_RATED_COP: Final = 4.0
+DEFAULT_RATED_INDOOR_C: Final = 20.0
+DEFAULT_RATED_OUTDOOR_C: Final = 7.0
+DEFAULT_COP_CAP: Final = 5.5
+DEFAULT_FROST_FACTOR: Final = 0.85
+DEFAULT_FROST_LOWER_C: Final = -7.0
+DEFAULT_FROST_UPPER_C: Final = 7.0
+DEFAULT_BOILER_EFFICIENCY: Final = 0.90
+DEFAULT_SWITCH_MARGIN: Final = 10.0
+
+HEAT_ROUTE_HELP: Final = {
+    "route": (
+        "Which source is heating the house. Electric means the heat pumps are "
+        "on and the boiler is off. Gas means the boiler is on. Idle means every "
+        "room is already close to its target."
+    ),
+    "gas_heat_price": (
+        "What you pay for one kilowatt-hour of warmth from the boiler. The gas "
+        "price is divided by the boiler efficiency, because not all of the gas "
+        "becomes heat in the rooms."
+    ),
+    "electric_heat_price": (
+        "What you pay for one kilowatt-hour of warmth from the heat pump. The "
+        "electricity price is divided by the coefficient. The lower of the two "
+        "prices is the cheaper warmth."
+    ),
+    "coefficient_of_performance": (
+        "How much warmth the heat pump gives for one unit of electricity. "
+        "4 means four kilowatt-hours of heat from one kilowatt-hour of "
+        "electricity. The number uses the target of the room that is hardest "
+        "to heat cheaply, not the temperature that room has already reached."
+    ),
+    "break_even_coefficient": (
+        "The coefficient the heat pump must pass before its warmth is cheaper "
+        "than the boiler. The switch margin can still keep the house on the "
+        "source it is already using."
+    ),
+    "heat_source": (
+        "Electric means this room's heat pump is heating it and its radiator "
+        "valve is off. Gas means the radiator is following the boiler. Idle "
+        "means the room is within 0.5°C of its target, so neither source is "
+        "heating it."
+    ),
+    "rated_cop": (
+        "The coefficient printed for your outdoor unit at one pair of "
+        "temperatures. Copy it from the outdoor unit's heating data. The "
+        "indoor units do not have this number. Leave 4.0 only until you "
+        "enter yours."
+    ),
+    "rated_indoor_temperature": (
+        "The indoor temperature written next to that coefficient. It is often 20°C."
+    ),
+    "rated_outdoor_temperature": (
+        "The outdoor temperature written next to that coefficient. It is often "
+        "7°C, and it must be lower than the rated indoor temperature."
+    ),
+    "cop_cap": (
+        "The highest coefficient the calculation may use. On a mild day the "
+        "sums can claim more efficiency than the fans and the compressor can "
+        "deliver. Set it at or above the rated coefficient."
+    ),
+    "frost_factor": (
+        "How much the coefficient falls where the outdoor coil ices most. "
+        "0.85 keeps 85% of the frost-free figure. 1.00 turns the frost "
+        "adjustment off."
+    ),
+    "frost_lower": (
+        "The colder edge of the outdoor temperatures where icing is taken into "
+        "account. Below this the air is usually dry, so the coefficient is "
+        "not reduced."
+    ),
+    "frost_upper": (
+        "The warmer edge of that band. Above this the coil does not ice. The "
+        "reduction is strongest halfway between the two edges. Keep this at or "
+        "below the rated outdoor temperature, so the rated coefficient stays "
+        "the number you entered."
+    ),
+    "boiler_efficiency": (
+        "The share of the gas you buy that becomes heat in the rooms. 0.90 "
+        "means 90%. A lower number makes boiler warmth more expensive."
+    ),
+    "switch_margin": (
+        "How much cheaper the other source must become before the house "
+        "changes over. A small gap leaves the current source running, so the "
+        "boiler and the heat pumps do not swap every few minutes."
+    ),
+}
 
 MIN_TEMP: Final = 4.0
 MAX_TEMP: Final = 35.0

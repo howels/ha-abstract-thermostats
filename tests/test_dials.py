@@ -17,7 +17,7 @@ def _stub_homeassistant() -> None:
     ha.__path__ = []
     ha_const = types.ModuleType("homeassistant.const")
     ha_const.Platform = types.SimpleNamespace(
-        CLIMATE="climate", SENSOR="sensor", TEXT="text"
+        CLIMATE="climate", SENSOR="sensor", TEXT="text", NUMBER="number"
     )
     ha_const.STATE_UNAVAILABLE = "unavailable"
     ha_const.STATE_UNKNOWN = "unknown"

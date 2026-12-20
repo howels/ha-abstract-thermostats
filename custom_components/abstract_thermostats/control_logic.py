@@ -340,6 +340,308 @@ def _setpoint_close(left: float | None, right: float | None) -> bool:
     return abs(left - right) < SETPOINT_TOLERANCE
 
 
+ROUTE_GAS = "gas"
+ROUTE_ELECTRIC = "electric"
+ROUTE_IDLE = "idle"
+REASON_PRICE = "price"
+REASON_HELD = "held"
+REASON_MISSING = "missing_input"
+REASON_NO_SPLIT = "no_split"
+REASON_IDLE = "idle"
+_KELVIN = 273.15
+
+
+@dataclass(frozen=True, slots=True)
+class HeatPumpRating:
+    """One outdoor unit's anchor, frost band, and the boiler it is priced against."""
+
+    rated_cop: float = 4.0
+    rated_indoor_c: float = 20.0
+    rated_outdoor_c: float = 7.0
+    cop_cap: float = 5.5
+    frost_factor: float = 0.85
+    frost_lower_c: float = -7.0
+    frost_upper_c: float = 7.0
+    boiler_efficiency: float = 0.90
+    switch_margin_percent: float = 10.0
+
+
+@dataclass(frozen=True, slots=True)
+class HeatRoom:
+    """One room as seen by the fuel comparison."""
+
+    area_id: str
+    call: RoomCall
+    has_heat_pump: bool
+
+
+@dataclass(frozen=True, slots=True)
+class HeatRouteDecision:
+    """The house route for one pass, and the figures the device shows."""
+
+    route: str
+    reason: str
+    held: bool
+    cheaper: str
+    forced_by: str
+    gas_heat_price: float | None
+    electric_heat_price: float | None
+    coefficient: float | None
+    break_even: float | None
+    room_routes: dict[str, str]
+    cop_by_room: dict[str, float]
+    missing: tuple[str, ...]
+    short_rooms: tuple[str, ...]
+    frost_applied: float
+    capped: bool
+
+
+def normalise_rating(rating: HeatPumpRating) -> HeatPumpRating:
+    """Pull a rating inside the ranges the device offers.
+
+    The rated outdoor temperature stays below the rated indoor temperature.
+    The frost band stays inside itself, and its warm edge stays at or below
+    the rated outdoor temperature, so the anchor coefficient is not reduced.
+    """
+    rated_cop = min(max(rating.rated_cop, 1.5), 6.0)
+    cap = min(max(rating.cop_cap, 2.0), 8.0)
+    if rated_cop > cap:
+        cap = rated_cop
+    indoor = min(max(rating.rated_indoor_c, 15.0), 30.0)
+    outdoor = min(max(rating.rated_outdoor_c, -15.0), 15.0)
+    if outdoor >= indoor:
+        outdoor = indoor - 0.5
+    lower = min(max(rating.frost_lower_c, -20.0), 0.0)
+    upper = min(max(rating.frost_upper_c, 0.0), 15.0)
+    if upper <= lower:
+        upper = min(lower + 0.5, 15.0)
+    if upper > outdoor:
+        upper = outdoor
+    if upper <= lower:
+        lower = upper - 0.5
+    return HeatPumpRating(
+        rated_cop=rated_cop,
+        rated_indoor_c=indoor,
+        rated_outdoor_c=outdoor,
+        cop_cap=cap,
+        frost_factor=min(max(rating.frost_factor, 0.70), 1.0),
+        frost_lower_c=lower,
+        frost_upper_c=upper,
+        boiler_efficiency=min(max(rating.boiler_efficiency, 0.70), 0.98),
+        switch_margin_percent=min(max(rating.switch_margin_percent, 0.0), 25.0),
+    )
+
+
+def frost_multiplier(outdoor_c: float, rating: HeatPumpRating) -> float:
+    """Return 1 outside the frost band, and the frost factor at its midpoint."""
+    lower = rating.frost_lower_c
+    upper = rating.frost_upper_c
+    if upper <= lower or outdoor_c <= lower or outdoor_c >= upper:
+        return 1.0
+    mid = (lower + upper) / 2.0
+    if outdoor_c <= mid:
+        weight = (outdoor_c - lower) / (mid - lower)
+    else:
+        weight = (upper - outdoor_c) / (upper - mid)
+    return 1.0 - (1.0 - rating.frost_factor) * weight
+
+
+def heat_pump_cop(
+    outdoor_c: float,
+    target_c: float,
+    rating: HeatPumpRating,
+) -> tuple[float | None, bool]:
+    """Scale the rated coefficient to this outdoor temperature and target.
+
+    The result is ``(coefficient, capped)``. The coefficient is None when the
+    outdoor temperature is at or above the target, because the lift is not
+    positive and the ratio is undefined.
+    """
+    rating = normalise_rating(rating)
+    if outdoor_c >= target_c:
+        return None, False
+    indoor_k = rating.rated_indoor_c + _KELVIN
+    outdoor_k = rating.rated_outdoor_c + _KELVIN
+    target_k = target_c + _KELVIN
+    live_k = outdoor_c + _KELVIN
+    raw = (
+        rating.rated_cop
+        * (target_k / indoor_k)
+        * ((indoor_k - outdoor_k) / (target_k - live_k))
+        * frost_multiplier(outdoor_c, rating)
+    )
+    if raw > rating.cop_cap:
+        return rating.cop_cap, True
+    return raw, False
+
+
+def _price(rate: float | None, divisor: float | None) -> float | None:
+    if rate is None or divisor is None or divisor <= 0:
+        return None
+    return rate / divisor
+
+
+def calls_for_boiler(rooms: list[HeatRoom], decision: HeatRouteDecision) -> list[RoomCall]:
+    """Drop rooms the heat pump is heating, so they do not call the boiler."""
+    return [
+        room.call
+        for room in rooms
+        if decision.room_routes.get(room.area_id) != ROUTE_ELECTRIC
+    ]
+
+
+def choose_heat_route(
+    rooms: list[HeatRoom],
+    *,
+    electricity_rate: float | None,
+    gas_rate: float | None,
+    outdoor_c: float | None,
+    rating: HeatPumpRating,
+    previous: str | None,
+) -> HeatRouteDecision:
+    """Choose gas, electric, or idle for the whole circuit.
+
+    A room within half a degree of its target takes neither source. A short
+    room with no heat pump forces the boiler, because one boiler heats every
+    short room. Prices or the outdoor temperature missing also leave the
+    boiler in charge. Otherwise each short room is priced at its target, and
+    the dearest of those rooms decides. The house changes source only when
+    the other source is cheaper by the switch margin.
+    """
+    rating = normalise_rating(rating)
+    missing: list[str] = []
+    if electricity_rate is None:
+        missing.append("electricity_rate")
+    if gas_rate is None:
+        missing.append("gas_rate")
+    if outdoor_c is None:
+        missing.append("outdoor_temperature")
+
+    gas_price = _price(gas_rate, rating.boiler_efficiency)
+    break_even = None
+    if (
+        electricity_rate is not None
+        and gas_rate is not None
+        and gas_rate > 0
+    ):
+        break_even = electricity_rate * rating.boiler_efficiency / gas_rate
+
+    frost = 1.0 if outdoor_c is None else frost_multiplier(outdoor_c, rating)
+    cop_by_room: dict[str, float] = {}
+    capped_by_room: dict[str, bool] = {}
+    if outdoor_c is not None:
+        for room in rooms:
+            if not room.has_heat_pump:
+                continue
+            cop, was_capped = heat_pump_cop(outdoor_c, room.call.requested, rating)
+            if cop is None:
+                continue
+            cop_by_room[room.area_id] = cop
+            capped_by_room[room.area_id] = was_capped
+
+    short = [room for room in rooms if room_needs_heat(room.call)]
+    short_ids = tuple(room.area_id for room in short)
+    idle_routes = {room.area_id: ROUTE_IDLE for room in rooms}
+
+    def _binding(candidates: list[HeatRoom]) -> tuple[float | None, float | None, bool]:
+        """Return the dearest coefficient and its electric price."""
+        worst_cop: float | None = None
+        worst_price: float | None = None
+        worst_area = ""
+        for room in candidates:
+            cop = cop_by_room.get(room.area_id)
+            if cop is None:
+                continue
+            price = _price(electricity_rate, cop)
+            if price is None:
+                continue
+            if worst_price is None or price > worst_price:
+                worst_price = price
+                worst_cop = cop
+                worst_area = room.area_id
+        return worst_cop, worst_price, bool(capped_by_room.get(worst_area))
+
+    pool = short if short else [room for room in rooms if room.has_heat_pump]
+    coefficient, electric_price, capped = _binding(pool)
+    if not capped:
+        capped = False
+
+    def _finish(
+        route: str,
+        reason: str,
+        *,
+        held: bool,
+        cheaper: str,
+        forced_by: str,
+    ) -> HeatRouteDecision:
+        routes = dict(idle_routes)
+        for room in short:
+            if route == ROUTE_ELECTRIC and room.has_heat_pump:
+                routes[room.area_id] = ROUTE_ELECTRIC
+            else:
+                routes[room.area_id] = ROUTE_GAS
+        return HeatRouteDecision(
+            route=route,
+            reason=reason,
+            held=held,
+            cheaper=cheaper,
+            forced_by=forced_by,
+            gas_heat_price=gas_price,
+            electric_heat_price=electric_price,
+            coefficient=coefficient,
+            break_even=break_even,
+            room_routes=routes,
+            cop_by_room=dict(cop_by_room),
+            missing=tuple(missing),
+            short_rooms=short_ids,
+            frost_applied=frost,
+            capped=capped,
+        )
+
+    if not short:
+        return _finish(ROUTE_IDLE, REASON_IDLE, held=False, cheaper="", forced_by="")
+
+    unpriced = bool(missing) or gas_price is None
+    without_pump = [room for room in short if not room.has_heat_pump]
+    if unpriced:
+        return _finish(ROUTE_GAS, REASON_MISSING, held=False, cheaper="", forced_by="")
+    if without_pump:
+        return _finish(
+            ROUTE_GAS,
+            REASON_NO_SPLIT,
+            held=False,
+            cheaper=ROUTE_GAS,
+            forced_by=without_pump[0].area_id,
+        )
+
+    if electric_price is None or gas_price is None:
+        return _finish(
+            ROUTE_GAS, REASON_PRICE, held=False, cheaper=ROUTE_GAS, forced_by=""
+        )
+
+    chosen = ROUTE_ELECTRIC if electric_price < gas_price else ROUTE_GAS
+    margin = rating.switch_margin_percent / 100.0
+    held = False
+    reason = REASON_PRICE
+    route = chosen
+    if previous in (ROUTE_GAS, ROUTE_ELECTRIC) and previous != chosen:
+        if previous == ROUTE_GAS:
+            clears = electric_price < gas_price * (1.0 - margin)
+        else:
+            clears = gas_price < electric_price * (1.0 - margin)
+        if not clears:
+            route = previous
+            held = True
+            reason = REASON_HELD
+    return _finish(
+        route,
+        reason,
+        held=held,
+        cheaper=chosen,
+        forced_by="",
+    )
+
+
 def observe_central_command(
     store: dict[str, Any],
     *,

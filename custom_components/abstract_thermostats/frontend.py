@@ -15,7 +15,7 @@ from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
-_CARD_FILES = ("schedule-card.js", "boiler-card.js")
+_CARD_FILES = ("schedule-card.js", "boiler-card.js", "heat-route-card.js")
 _DATA_REGISTERED = "frontend_registered"
 
 

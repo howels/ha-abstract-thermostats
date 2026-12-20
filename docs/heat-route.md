@@ -2,7 +2,7 @@
 
 The Heat route device compares the cost of warmth from the boiler with the cost of warmth from the heat pump, then records which source the house used. One device is created for each thermostat config entry. It sits beside the hub. It has no area, because it decides for the whole heating circuit.
 
-This document is the specification. The integration does not create the device, the room sensor, or the chart card yet.
+The integration creates the device, a Heat source sensor on each room, and the chart card. The rated coefficient on a new device is 4.0. That is a placeholder. Enter the heating coefficient printed for your outdoor unit at 20°C indoors and 7°C outdoors. An indoor unit does not have this number.
 
 The boiler card is unchanged. It still plots boiler demand. The heat-route chart is a different card.
 
@@ -80,11 +80,16 @@ A room with no indoor unit is never electric. When that room needs heat, it show
 
 The card is a separate Lovelace card, Abstract Thermostats Heat Route Card. Add it by picking the Route sensor. The card then follows that device and the Heat source sensor on each room. The range buttons are 24 hours, 7 days, and 31 days. Seven days is the default.
 
+```yaml
+type: custom:abstract-thermostats-heat-route-card
+entity:  # Route sensor on the Heat route device
+```
+
 | Chart | What it shows |
 |---|---|
-| Source that met each room | One row for the house and one row for each room. Met by gas means the room needed heat and the boiler was supplying it. Met by electric means the room needed heat and its heat pump was supplying it. Unmet means the room needed heat and the source chosen for it was not running. Idle means the room did not need heat. |
-| Delivered heat price | The cost of one kilowatt-hour of warmth from the boiler and from the heat pump over the range you picked. A mark on the time axis shows where the cheaper source changed. |
-| Outdoor temperature and coefficient of performance | How cold it was outside, how efficient the heat pump was, and the break-even coefficient it had to pass. |
+| Source that met each room | One row for the house and one row for each room. Gas or electric means that room needed heat and the route gave it that source. Idle means the room was within 0.5°C of its target. |
+| Delivered heat price | The cost of one kilowatt-hour of warmth from the boiler and from the heat pump over the range you picked. The lower line is the cheaper warmth. |
+| Coefficient of performance | The coefficient used for the dearest room, and the break-even coefficient it had to pass. |
 
 The card does not plot standing charges, meter spending totals, or the shaded boiler time from the boiler card.
 

@@ -53,7 +53,7 @@ type: custom:abstract-thermostats-boiler-card
 
 ### Heat route
 
-[`docs/heat-route.md`](docs/heat-route.md) specifies a separate Heat route device, the help text for each control, and a chart card for how demand was met. This build does not create that device.
+[`docs/heat-route.md`](docs/heat-route.md) describes the Heat route device, the help text for each control, and the chart card. The rated coefficient stays 4.0 until you enter the figure from your outdoor unit.
 
 **Local test without an integration restart.** Copy the card into Home Assistant `config/www` (served as `/local/…`), add a Lovelace resource, and hard-refresh the browser after each edit:
 
