@@ -51,6 +51,10 @@ type: custom:abstract-thermostats-boiler-card
 # entry_id:   # only when more than one thermostat hub is loaded
 ```
 
+### Heat route
+
+[`docs/heat-route.md`](docs/heat-route.md) specifies a separate Heat route device, the help text for each control, and a chart card for how demand was met. This build does not create that device.
+
 **Local test without an integration restart.** Copy the card into Home Assistant `config/www` (served as `/local/…`), add a Lovelace resource, and hard-refresh the browser after each edit:
 
 ```bash
