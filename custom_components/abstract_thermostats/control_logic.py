@@ -481,13 +481,42 @@ def _price(rate: float | None, divisor: float | None) -> float | None:
     return rate / divisor
 
 
-def calls_for_boiler(rooms: list[HeatRoom], decision: HeatRouteDecision) -> list[RoomCall]:
-    """Drop rooms the heat pump is heating, so they do not call the boiler."""
-    return [
-        room.call
-        for room in rooms
-        if decision.room_routes.get(room.area_id) != ROUTE_ELECTRIC
-    ]
+def calls_for_boiler(
+    rooms: list[HeatRoom],
+    decision: HeatRouteDecision,
+    *,
+    heat_pumps_on: set[str] | None = None,
+) -> list[RoomCall]:
+    """Keep an electric room on the boiler until its heat pump is in heat.
+
+    The boiler stays available to the rooms whose splits have not started,
+    and drops a room only once that room's split is already heating.
+    """
+    running = heat_pumps_on or set()
+    kept: list[RoomCall] = []
+    for room in rooms:
+        if (
+            decision.room_routes.get(room.area_id) == ROUTE_ELECTRIC
+            and room.area_id in running
+        ):
+            continue
+        kept.append(room.call)
+    return kept
+
+
+def previous_route(decision: HeatRouteDecision | None) -> str | None:
+    """Return the route the switch margin may hold, or None.
+
+    A pass with no prices records gas and does not change the actuators, so
+    that record must not count as time spent on gas.
+    """
+    if not isinstance(decision, HeatRouteDecision):
+        return None
+    if decision.reason == REASON_MISSING:
+        return None
+    if decision.route in (ROUTE_GAS, ROUTE_ELECTRIC):
+        return decision.route
+    return None
 
 
 def choose_heat_route(
@@ -503,10 +532,12 @@ def choose_heat_route(
 
     A room within half a degree of its target takes neither source. A short
     room with no heat pump forces the boiler, because one boiler heats every
-    short room. Prices or the outdoor temperature missing also leave the
-    boiler in charge. Otherwise each short room is priced at its target, and
-    the dearest of those rooms decides. The house changes source only when
-    the other source is cheaper by the switch margin.
+    short room. A short room whose outdoor temperature is at or above its
+    target cannot be priced and forces the boiler too. Prices or the outdoor
+    temperature missing also leave the boiler in charge. Otherwise each short
+    room is priced at its target, and the dearest of those rooms decides.
+    The house changes source only when the other source is cheaper by the
+    switch margin.
     """
     rating = normalise_rating(rating)
     missing: list[str] = []
@@ -563,8 +594,6 @@ def choose_heat_route(
 
     pool = short if short else [room for room in rooms if room.has_heat_pump]
     coefficient, electric_price, capped = _binding(pool)
-    if not capped:
-        capped = False
 
     def _finish(
         route: str,
@@ -614,9 +643,20 @@ def choose_heat_route(
             forced_by=without_pump[0].area_id,
         )
 
-    if electric_price is None or gas_price is None:
+    # A short room whose lift cannot be priced must not ride along on electricity.
+    unpriced_lift = [
+        room
+        for room in short
+        if room.has_heat_pump and room.area_id not in cop_by_room
+    ]
+    if unpriced_lift or electric_price is None:
+        forced = unpriced_lift[0].area_id if unpriced_lift else ""
         return _finish(
-            ROUTE_GAS, REASON_PRICE, held=False, cheaper=ROUTE_GAS, forced_by=""
+            ROUTE_GAS,
+            REASON_PRICE,
+            held=False,
+            cheaper=ROUTE_GAS,
+            forced_by=forced,
         )
 
     chosen = ROUTE_ELECTRIC if electric_price < gas_price else ROUTE_GAS

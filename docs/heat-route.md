@@ -87,8 +87,8 @@ entity:  # Route sensor on the Heat route device
 
 | Chart | What it shows |
 |---|---|
-| Source that met each room | One row for the house and one row for each room. Gas or electric means that room needed heat and the route gave it that source. Idle means the room was within 0.5°C of its target. |
-| Delivered heat price | The cost of one kilowatt-hour of warmth from the boiler and from the heat pump over the range you picked. The lower line is the cheaper warmth. |
+| Source chosen for each room | One row for the house and one row for each room. Gas or electric is the source the route chose while the room needed heat. Idle means the room was within 0.5°C of its target. The bar is that decision. It does not show whether the boiler or the split was running. |
+| Delivered heat price | The cost of one kilowatt-hour of warmth from the boiler and from the heat pump over the range you picked, in pence. The lower line is the cheaper warmth. |
 | Coefficient of performance | The coefficient used for the dearest room, and the break-even coefficient it had to pass. |
 
 The card does not plot standing charges, meter spending totals, or the shaded boiler time from the boiler card.

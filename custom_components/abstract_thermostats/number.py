@@ -144,6 +144,9 @@ _SPECS: tuple[_Spec, ...] = (
 )
 
 
+_LIVE: dict[str, list["HeatRouteNumber"]] = {}
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -189,6 +192,16 @@ class HeatRouteNumber(NumberEntity):
     def extra_state_attributes(self) -> dict[str, str]:
         return {"help": HEAT_ROUTE_HELP[self._spec.key]}
 
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        _LIVE.setdefault(self._entry.entry_id, []).append(self)
+        self.async_on_remove(self._detach)
+
+    def _detach(self) -> None:
+        group = _LIVE.get(self._entry.entry_id, [])
+        if self in group:
+            group.remove(self)
+
     async def async_set_native_value(self, value: float) -> None:
         """Store the number, then pull the related settings back into range."""
         bucket = self.hass.data[DOMAIN][self._entry.entry_id]
@@ -205,4 +218,5 @@ class HeatRouteNumber(NumberEntity):
         data[CONF_SWITCH_MARGIN] = updated.switch_margin_percent
         self.hass.config_entries.async_update_entry(self._entry, data=data)
         bucket["config"] = config_from_entry_data(data)
-        self.async_write_ha_state()
+        for entity in list(_LIVE.get(self._entry.entry_id, ())):
+            entity.async_write_ha_state()

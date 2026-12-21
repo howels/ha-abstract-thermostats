@@ -27,9 +27,11 @@ logic = _load()
 HeatPumpRating = logic.HeatPumpRating
 HeatRoom = logic.HeatRoom
 RoomCall = logic.RoomCall
+calls_for_boiler = logic.calls_for_boiler
 choose_heat_route = logic.choose_heat_route
 heat_pump_cop = logic.heat_pump_cop
 normalise_rating = logic.normalise_rating
+previous_route = logic.previous_route
 
 ELECTRICITY = 0.280896
 GAS = 0.08584
@@ -160,6 +162,45 @@ class RouteTests(unittest.TestCase):
     def test_off_mode_does_not_call_either_source(self) -> None:
         decision = self._choose([_room("bedroom", mode="off", room_temp=16.0)])
         self.assertEqual(decision.route, "idle")
+
+    def test_a_room_with_no_lift_forces_gas(self) -> None:
+        # 18°C outdoors is below the bedroom target and at the study target.
+        decision = self._choose(
+            [
+                _room("bedroom", requested=20.0),
+                _room("study", requested=18.0, room_temp=16.0),
+            ],
+            outdoor=18.0,
+            previous="electric",
+        )
+        self.assertEqual(decision.route, "gas")
+        self.assertEqual(decision.reason, "price")
+        self.assertFalse(decision.held)
+        self.assertEqual(decision.forced_by, "study")
+        self.assertEqual(decision.room_routes["bedroom"], "gas")
+        self.assertEqual(decision.room_routes["study"], "gas")
+
+    def test_the_boiler_keeps_a_room_until_its_heat_pump_is_on(self) -> None:
+        rooms = [_room("bedroom"), _room("kitchen")]
+        decision = self._choose(rooms)
+        self.assertEqual(decision.route, "electric")
+        held = calls_for_boiler(rooms, decision, heat_pumps_on=set())
+        self.assertEqual(len(held), 2)
+        one_running = calls_for_boiler(rooms, decision, heat_pumps_on={"bedroom"})
+        self.assertEqual(len(one_running), 1)
+        self.assertEqual(one_running[0].requested, 20.0)
+        released = calls_for_boiler(
+            rooms, decision, heat_pumps_on={"bedroom", "kitchen"}
+        )
+        self.assertEqual(released, [])
+
+    def test_a_missing_price_does_not_become_the_held_source(self) -> None:
+        missing = self._choose([_room("bedroom")], electricity=None)
+        self.assertEqual(missing.reason, "missing_input")
+        self.assertEqual(missing.route, "gas")
+        self.assertIsNone(previous_route(missing))
+        held = self._choose([_room("bedroom")], previous="electric")
+        self.assertEqual(previous_route(held), "electric")
 
 
 if __name__ == "__main__":

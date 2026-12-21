@@ -87,6 +87,7 @@ from .control_logic import (
     heating_setpoint,
     hold_active,
     hold_blocks_demand,
+    previous_route,
     reported_heating_setpoint,
     resolve_central_demand,
     room_needs_heat,
@@ -357,6 +358,23 @@ async def _async_command_setpoint(
 _ROUTE_TAKES_OVER = frozenset({REASON_PRICE, REASON_HELD, REASON_NO_SPLIT})
 
 
+def _ac_assist_due(
+    config: ThermostatBlueprintConfig,
+    *,
+    requested: float,
+    room_temp: float | None,
+    trv_cap: float,
+) -> bool:
+    """Return True when a split may top up a target the valves cannot reach."""
+    return (
+        config.ac_assist
+        and config.ac_policy != AC_POLICY_IGNORE
+        and requested > trv_cap
+        and room_temp is not None
+        and room_temp < requested - config.ac_assist_gap
+    )
+
+
 def _sensor_number(hass: HomeAssistant, entity_id: str) -> float | None:
     """Return a non-negative sensor state, or None when it cannot be used."""
     if not entity_id:
@@ -382,13 +400,18 @@ def _heat_rooms(
     mode: str,
     requested: float,
     room_temp: float | None,
-    has_heat_pump: bool,
 ) -> tuple[list[HeatRoom], bool]:
-    """Return every room the fuel comparison can see, and whether one is missing."""
+    """Return every room the fuel comparison can see, and whether one is missing.
+
+    Every room uses the indoor units stored on its configuration, including the
+    room that is looping. Mixing in a live discovery for that one room would
+    make the decision depend on which room ran.
+    """
     registry = er.async_get(hass)
     rooms: list[HeatRoom] = []
     missing = False
     for other in config.rooms:
+        has_heat_pump = bool(other.acs)
         if other.area_id == area_id:
             rooms.append(
                 HeatRoom(
@@ -408,8 +431,23 @@ def _heat_rooms(
         if call is None:
             missing = True
             continue
-        rooms.append(HeatRoom(other.area_id, call, bool(other.acs)))
+        rooms.append(HeatRoom(other.area_id, call, has_heat_pump))
     return rooms, missing
+
+
+def _areas_with_heat_pump_on(
+    hass: HomeAssistant,
+    config: ThermostatBlueprintConfig,
+) -> set[str]:
+    """Areas whose split is already in heat, so the boiler can drop them."""
+    running: set[str] = set()
+    for other in config.rooms:
+        for entity_id in other.acs:
+            state = hass.states.get(entity_id)
+            if state is not None and state.state == HVACMode.HEAT:
+                running.add(other.area_id)
+                break
+    return running
 
 
 def _store_heat_route(
@@ -420,13 +458,7 @@ def _store_heat_route(
 ) -> HeatRouteDecision:
     """Price the circuit and keep the decision where the sensors read it."""
     bucket = hass.data[DOMAIN][entry_id]
-    previous_decision = bucket.get(HEAT_ROUTE_STATE)
-    previous = None
-    if isinstance(previous_decision, HeatRouteDecision) and previous_decision.route in (
-        ROUTE_GAS,
-        ROUTE_ELECTRIC,
-    ):
-        previous = previous_decision.route
+    previous = previous_route(bucket.get(HEAT_ROUTE_STATE))
     decision = choose_heat_route(
         rooms,
         electricity_rate=_sensor_number(hass, config.electricity_rate),
@@ -632,12 +664,8 @@ async def _async_apply_heat(
                 )
             )
 
-    if (
-        config.ac_assist
-        and config.ac_policy != AC_POLICY_IGNORE
-        and requested > trv_cap
-        and room_temp is not None
-        and room_temp < requested - config.ac_assist_gap
+    if _ac_assist_due(
+        config, requested=requested, room_temp=room_temp, trv_cap=trv_cap
     ):
         for entity_id in members.acs:
             state = hass.states.get(entity_id)
@@ -919,13 +947,29 @@ async def async_apply_room_control(
             mode=str(mode),
             requested=requested,
             room_temp=room_temp,
-            has_heat_pump=bool(room.acs) or bool(members.acs),
         )
-        decision = _store_heat_route(hass, config, entry_id, heat_rooms)
-        route_active = decision.reason in _ROUTE_TAKES_OVER
-        if route_active:
-            heat_source = decision.room_routes.get(room.area_id, ROUTE_GAS)
-            calls = calls_for_boiler(heat_rooms, decision)
+        # A missing room may be the one with no split. Do not start a heat
+        # pump, and do not replace the stored route, until every room is known.
+        if not incomplete:
+            decision = _store_heat_route(hass, config, entry_id, heat_rooms)
+            route_active = decision.reason in _ROUTE_TAKES_OVER
+            splits_allowed = config.ac_policy != AC_POLICY_IGNORE
+            if (
+                route_active
+                and decision.route == ROUTE_ELECTRIC
+                and not splits_allowed
+            ):
+                heat_source = ROUTE_GAS
+                calls = [item.call for item in heat_rooms]
+            elif route_active:
+                heat_source = decision.room_routes.get(room.area_id, ROUTE_GAS)
+                calls = calls_for_boiler(
+                    heat_rooms,
+                    decision,
+                    heat_pumps_on=_areas_with_heat_pump_on(hass, config),
+                )
+            else:
+                calls = [item.call for item in heat_rooms]
         else:
             calls = [item.call for item in heat_rooms]
         raised = await _async_apply_central_demand(
@@ -973,7 +1017,12 @@ async def async_apply_room_control(
         )
     )
 
-    if allow_heat and route_active and heat_source == ROUTE_ELECTRIC:
+    if (
+        allow_heat
+        and route_active
+        and heat_source == ROUTE_ELECTRIC
+        and config.ac_policy != AC_POLICY_IGNORE
+    ):
         actions.extend(
             await _async_apply_heat_pump(
                 hass,
@@ -983,16 +1032,15 @@ async def async_apply_room_control(
             )
         )
     elif allow_heat:
-        if route_active and heat_source == ROUTE_GAS:
-            assist = (
-                config.ac_assist
-                and config.ac_policy != AC_POLICY_IGNORE
-                and requested > trv_cap
-                and room_temp is not None
-                and room_temp < requested - config.ac_assist_gap
+        if (
+            route_active
+            and heat_source == ROUTE_GAS
+            and config.ac_policy != AC_POLICY_IGNORE
+            and not _ac_assist_due(
+                config, requested=requested, room_temp=room_temp, trv_cap=trv_cap
             )
-            if not assist:
-                actions.extend(await _async_release_heat_pump(hass, members))
+        ):
+            actions.extend(await _async_release_heat_pump(hass, members))
         actions.extend(
             await _async_apply_heat(
                 hass,

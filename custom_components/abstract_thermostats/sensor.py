@@ -593,12 +593,14 @@ class RouteSensor(_HeatRouteEntity):
         return attributes
 
 
-class _PriceSensor(_HeatRouteEntity):
-    _attr_state_class = SensorStateClass.MEASUREMENT
-    _attr_native_unit_of_measurement = "GBP/kWh"
-    _attr_suggested_display_precision = 4
+class _FieldSensor(_HeatRouteEntity):
+    """One numeric field of the stored decision."""
 
-    def __init__(self, entry: ConfigEntry, device_info: DeviceInfo, key: str, field: str) -> None:
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(
+        self, entry: ConfigEntry, device_info: DeviceInfo, key: str, field: str
+    ) -> None:
         super().__init__(entry, device_info, key)
         self._field = field
 
@@ -607,6 +609,11 @@ class _PriceSensor(_HeatRouteEntity):
         decision = self._decision()
         value = getattr(decision, self._field, None)
         return float(value) if isinstance(value, (int, float)) else None
+
+
+class _PriceSensor(_FieldSensor):
+    _attr_native_unit_of_measurement = "GBP/kWh"
+    _attr_suggested_display_precision = 4
 
 
 class GasHeatPriceSensor(_PriceSensor):
@@ -619,19 +626,8 @@ class ElectricHeatPriceSensor(_PriceSensor):
         super().__init__(entry, device_info, "electric_heat_price", "electric_heat_price")
 
 
-class _CoefficientSensor(_HeatRouteEntity):
-    _attr_state_class = SensorStateClass.MEASUREMENT
+class _CoefficientSensor(_FieldSensor):
     _attr_suggested_display_precision = 2
-
-    def __init__(self, entry: ConfigEntry, device_info: DeviceInfo, key: str, field: str) -> None:
-        super().__init__(entry, device_info, key)
-        self._field = field
-
-    @property
-    def native_value(self) -> float | None:
-        decision = self._decision()
-        value = getattr(decision, self._field, None)
-        return float(value) if isinstance(value, (int, float)) else None
 
 
 class CoefficientSensor(_CoefficientSensor):
