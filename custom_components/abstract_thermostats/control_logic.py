@@ -504,6 +504,37 @@ def calls_for_boiler(
     return kept
 
 
+def split_may_run(
+    *,
+    ac_assist: bool,
+    ac_policy: str,
+    held_off: bool,
+    already_heating: bool,
+) -> bool:
+    """Return True when this decision may use the split for heat.
+
+    A split the occupant switched off stays off. A split already heating may
+    keep heating. A stopped split starts only when AC assist is on and the
+    air-conditioning policy is not ignore.
+    """
+    if held_off or ac_policy == "ignore":
+        return False
+    if already_heating:
+        return True
+    return ac_assist
+
+
+def ac_off_was_ours(commanded_at: float | None, now: float, window: float = 120.0) -> bool:
+    """Return True when this integration has just switched the unit off.
+
+    A later off, or an off with no recent command, is the occupant switching
+    the unit off. That unit stays off until the occupant switches it on.
+    """
+    if commanded_at is None:
+        return False
+    return 0.0 <= now - commanded_at <= window
+
+
 def previous_route(decision: HeatRouteDecision | None) -> str | None:
     """Return the route the switch margin may hold, or None.
 

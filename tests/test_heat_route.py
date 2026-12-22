@@ -32,6 +32,8 @@ choose_heat_route = logic.choose_heat_route
 heat_pump_cop = logic.heat_pump_cop
 normalise_rating = logic.normalise_rating
 previous_route = logic.previous_route
+ac_off_was_ours = logic.ac_off_was_ours
+split_may_run = logic.split_may_run
 
 ELECTRICITY = 0.280896
 GAS = 0.08584
@@ -193,6 +195,63 @@ class RouteTests(unittest.TestCase):
             rooms, decision, heat_pumps_on={"bedroom", "kitchen"}
         )
         self.assertEqual(released, [])
+
+    def test_an_off_we_commanded_is_not_a_manual_off(self) -> None:
+        self.assertTrue(ac_off_was_ours(100.0, 150.0))
+        self.assertTrue(ac_off_was_ours(100.0, 220.0))
+        self.assertFalse(ac_off_was_ours(100.0, 220.1))
+        self.assertFalse(ac_off_was_ours(None, 150.0))
+        self.assertFalse(ac_off_was_ours(100.0, 400.0))
+
+    def test_assist_off_does_not_start_a_stopped_split(self) -> None:
+        self.assertFalse(
+            split_may_run(
+                ac_assist=False,
+                ac_policy="adjust_running",
+                held_off=False,
+                already_heating=False,
+            )
+        )
+        self.assertTrue(
+            split_may_run(
+                ac_assist=False,
+                ac_policy="adjust_running",
+                held_off=False,
+                already_heating=True,
+            )
+        )
+        self.assertTrue(
+            split_may_run(
+                ac_assist=True,
+                ac_policy="adjust_running",
+                held_off=False,
+                already_heating=False,
+            )
+        )
+        self.assertFalse(
+            split_may_run(
+                ac_assist=True,
+                ac_policy="adjust_running",
+                held_off=True,
+                already_heating=False,
+            )
+        )
+        self.assertFalse(
+            split_may_run(
+                ac_assist=True,
+                ac_policy="adjust_running",
+                held_off=True,
+                already_heating=True,
+            )
+        )
+        self.assertFalse(
+            split_may_run(
+                ac_assist=True,
+                ac_policy="ignore",
+                held_off=False,
+                already_heating=True,
+            )
+        )
 
     def test_a_missing_price_does_not_become_the_held_source(self) -> None:
         missing = self._choose([_room("bedroom")], electricity=None)

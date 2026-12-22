@@ -10,6 +10,8 @@ The boiler card is unchanged. It still plots boiler demand. The heat-route chart
 
 A room within 0.5°C of its target needs nothing. A room that needs heat and has no indoor unit can only use the boiler. If any room that needs heat has no indoor unit, the boiler runs for every room that needs heat, because one boiler heats the whole circuit. The heat pumps stay off while it does.
 
+Each heating decision reads the options stored on the entry. AC assist, the assist gap, the air-conditioning policy, and the Heat route numbers are the values in force for that decision. Reloading the integration is enough for a saved change to be used. A stopped indoor unit is started only when AC assist is on. A unit the occupant has switched off stays off, and that room is heated by the boiler. A unit already heating may stay on the electric route while assist is off.
+
 Otherwise the house compares two prices, both for one kilowatt-hour of warmth:
 
 - Boiler warmth costs the gas rate divided by the boiler efficiency.

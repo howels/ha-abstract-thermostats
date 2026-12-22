@@ -54,6 +54,7 @@ from .const import (
     TRV_DEFAULT_MAX,
     TRV_DEFAULT_MIN,
 )
+from .ac_hold import async_get_ac_holds
 from .central_hold import async_get_central_holds
 from .control_logic import (
     CENTRAL_CONTROL,
@@ -77,6 +78,8 @@ from .control_logic import (
     RoomCall,
     SATISFIED_MARGIN,
     ac_heat_should_stop,
+    ac_off_was_ours,
+    split_may_run,
     calls_for_boiler,
     choose_heat_route,
     clamp,
@@ -135,8 +138,100 @@ def _unit_limits(
     )
 
 
+def _ac_hold_bucket(hass: HomeAssistant, entry_id: str) -> dict:
+    """Return the per-entry hold maps, creating them when setup has not."""
+    bucket = hass.data.setdefault(DOMAIN, {}).setdefault(entry_id, {})
+    bucket.setdefault("ac_user_off", set())
+    bucket.setdefault("ac_commanded_off", {})
+    return bucket
+
+
+def ac_is_held_off(hass: HomeAssistant, entry_id: str | None, entity_id: str) -> bool:
+    """Return True when the occupant switched this unit off."""
+    if not entry_id:
+        return False
+    held = _ac_hold_bucket(hass, entry_id)["ac_user_off"]
+    return entity_id in held
+
+
+def _save_ac_holds(hass: HomeAssistant, entry_id: str) -> None:
+    store = async_get_ac_holds(hass)
+    if store is None:
+        return
+    store.set_held(entry_id, set(_ac_hold_bucket(hass, entry_id)["ac_user_off"]))
+
+
+def note_ac_commanded_off(hass: HomeAssistant, entry_id: str | None, entity_id: str) -> None:
+    """Remember that this integration is switching the unit off."""
+    if not entry_id:
+        return
+    _ac_hold_bucket(hass, entry_id)["ac_commanded_off"][entity_id] = dt_util.utcnow().timestamp()
+
+
+def observe_ac_mode(
+    hass: HomeAssistant,
+    entry_id: str,
+    entity_id: str,
+    old_mode: str | None,
+    new_mode: str | None,
+) -> None:
+    """Hold a unit off when the occupant switched it off, and release it when they switch it on."""
+    if new_mode is None or new_mode == old_mode:
+        return
+    bucket = _ac_hold_bucket(hass, entry_id)
+    held: set[str] = bucket["ac_user_off"]
+    commanded: dict[str, float] = bucket["ac_commanded_off"]
+    if new_mode == HVACMode.OFF and old_mode not in (None, HVACMode.OFF, "unavailable", "unknown"):
+        commanded_at = commanded.pop(entity_id, None)
+        if ac_off_was_ours(commanded_at, dt_util.utcnow().timestamp()):
+            return
+        if entity_id not in held:
+            held.add(entity_id)
+            _save_ac_holds(hass, entry_id)
+        return
+    if new_mode not in (HVACMode.OFF, "unavailable", "unknown") and entity_id in held:
+        held.discard(entity_id)
+        _save_ac_holds(hass, entry_id)
+
+
+def live_entry_config(
+    hass: HomeAssistant,
+    entry_id: str | None,
+    fallback: ThermostatBlueprintConfig,
+) -> ThermostatBlueprintConfig:
+    """Return the config stored for this entry, or the caller's copy."""
+    if not entry_id:
+        return fallback
+    bucket = hass.data.get(DOMAIN, {}).get(entry_id)
+    if isinstance(bucket, dict) and bucket.get("config") is not None:
+        return bucket["config"]
+    return fallback
+
+
+def live_room(
+    config: ThermostatBlueprintConfig, room: RoomConfig
+) -> RoomConfig:
+    """Return the room as the current config stores it."""
+    for candidate in config.rooms:
+        if candidate.area_id == room.area_id:
+            return candidate
+    return room
+
+
+def load_ac_holds(hass: HomeAssistant, entry_id: str) -> None:
+    """Copy the stored holds into the entry bucket."""
+    store = async_get_ac_holds(hass)
+    bucket = _ac_hold_bucket(hass, entry_id)
+    if store is not None:
+        bucket["ac_user_off"] = store.held(entry_id)
+
+
 async def _async_set_hvac_mode(
-    hass: HomeAssistant, entity_id: str, mode: HVACMode
+    hass: HomeAssistant,
+    entity_id: str,
+    mode: HVACMode,
+    *,
+    entry_id: str | None = None,
 ) -> bool:
     """Queue an HVAC mode change without waiting for the target device.
 
@@ -145,6 +240,10 @@ async def _async_set_hvac_mode(
     """
     if not supports_mode(hass, entity_id, mode):
         return False
+    if mode == HVACMode.OFF:
+        state = hass.states.get(entity_id)
+        if state is None or state.state != HVACMode.OFF:
+            note_ac_commanded_off(hass, entry_id, entity_id)
     try:
         await hass.services.async_call(
             CLIMATE_DOMAIN,
@@ -176,7 +275,10 @@ async def _async_set_temperature(
 
 
 async def async_turn_room_off(
-    hass: HomeAssistant, members: RoomMembers
+    hass: HomeAssistant,
+    members: RoomMembers,
+    *,
+    entry_id: str | None = None,
 ) -> list[SetpointAction]:
     """Switch every TRV and AC in the room off."""
     actions: list[SetpointAction] = []
@@ -186,7 +288,9 @@ async def async_turn_room_off(
         if is_missing(state) or is_off(state):
             continue
         role = ROLE_AIR_CONDITIONING if entity_id in ac_set else ROLE_RADIATOR_VALVE
-        if await _async_set_hvac_mode(hass, entity_id, HVACMode.OFF):
+        if await _async_set_hvac_mode(
+            hass, entity_id, HVACMode.OFF, entry_id=entry_id
+        ):
             actions.append(
                 SetpointAction(
                     entity_id=entity_id,
@@ -411,7 +515,18 @@ def _heat_rooms(
     rooms: list[HeatRoom] = []
     missing = False
     for other in config.rooms:
-        has_heat_pump = bool(other.acs)
+        held = _ac_hold_bucket(hass, entry_id)["ac_user_off"]
+        has_heat_pump = False
+        for entity_id in other.acs:
+            state = hass.states.get(entity_id)
+            if split_may_run(
+                ac_assist=config.ac_assist,
+                ac_policy=config.ac_policy,
+                held_off=entity_id in held,
+                already_heating=state is not None and state.state == HVACMode.HEAT,
+            ):
+                has_heat_pump = True
+                break
         if other.area_id == area_id:
             rooms.append(
                 HeatRoom(
@@ -474,9 +589,11 @@ def _store_heat_route(
 async def _async_apply_heat_pump(
     hass: HomeAssistant,
     members: RoomMembers,
+    config: ThermostatBlueprintConfig,
     *,
     requested: float,
     room_temp: float | None,
+    entry_id: str | None = None,
 ) -> list[SetpointAction]:
     """Heat this room with its split and keep the radiator valve shut."""
     actions: list[SetpointAction] = []
@@ -484,7 +601,9 @@ async def _async_apply_heat_pump(
         state = hass.states.get(entity_id)
         if is_missing(state) or is_inactive(state) or is_off(state):
             continue
-        if await _async_set_hvac_mode(hass, entity_id, HVACMode.OFF):
+        if await _async_set_hvac_mode(
+            hass, entity_id, HVACMode.OFF, entry_id=entry_id
+        ):
             actions.append(
                 SetpointAction(
                     entity_id=entity_id,
@@ -500,7 +619,9 @@ async def _async_apply_heat_pump(
             state = hass.states.get(entity_id)
             if state is None or state.state != HVACMode.HEAT:
                 continue
-            if await _async_set_hvac_mode(hass, entity_id, HVACMode.OFF):
+            if await _async_set_hvac_mode(
+                hass, entity_id, HVACMode.OFF, entry_id=entry_id
+            ):
                 actions.append(
                     SetpointAction(
                         entity_id=entity_id,
@@ -519,7 +640,15 @@ async def _async_apply_heat_pump(
         state = hass.states.get(entity_id)
         if is_missing(state) or not supports_mode(hass, entity_id, HVACMode.HEAT):
             continue
-        if state is None or state.state != HVACMode.HEAT:
+        already_heating = state is not None and state.state == HVACMode.HEAT
+        if not split_may_run(
+            ac_assist=config.ac_assist,
+            ac_policy=config.ac_policy,
+            held_off=ac_is_held_off(hass, entry_id, entity_id),
+            already_heating=already_heating,
+        ):
+            continue
+        if not already_heating:
             if not await _async_set_hvac_mode(hass, entity_id, HVACMode.HEAT):
                 continue
         min_t, max_t = _unit_limits(hass, entity_id, AC_DEFAULT_MIN, AC_DEFAULT_MAX)
@@ -540,6 +669,8 @@ async def _async_apply_heat_pump(
 async def _async_release_heat_pump(
     hass: HomeAssistant,
     members: RoomMembers,
+    *,
+    entry_id: str | None = None,
 ) -> list[SetpointAction]:
     """Turn a heat-mode split off when the boiler is the source for this room."""
     actions: list[SetpointAction] = []
@@ -547,7 +678,9 @@ async def _async_release_heat_pump(
         state = hass.states.get(entity_id)
         if state is None or state.state != HVACMode.HEAT:
             continue
-        if await _async_set_hvac_mode(hass, entity_id, HVACMode.OFF):
+        if await _async_set_hvac_mode(
+            hass, entity_id, HVACMode.OFF, entry_id=entry_id
+        ):
             actions.append(
                 SetpointAction(
                     entity_id=entity_id,
@@ -569,6 +702,7 @@ async def _async_apply_heat(
     mode: HVACMode,
     requested: float,
     room_temp: float | None,
+    entry_id: str | None = None,
     trv_cap: float,
 ) -> list[SetpointAction]:
     actions: list[SetpointAction] = []
@@ -625,7 +759,9 @@ async def _async_apply_heat(
             state = hass.states.get(entity_id)
             if state is None or state.state != HVACMode.HEAT:
                 continue
-            if await _async_set_hvac_mode(hass, entity_id, HVACMode.OFF):
+            if await _async_set_hvac_mode(
+                hass, entity_id, HVACMode.OFF, entry_id=entry_id
+            ):
                 actions.append(
                     SetpointAction(
                         entity_id=entity_id,
@@ -640,6 +776,8 @@ async def _async_apply_heat(
                 )
     elif config.ac_policy == AC_POLICY_ADJUST_RUNNING:
         for entity_id in members.acs:
+            if ac_is_held_off(hass, entry_id, entity_id):
+                continue
             state = hass.states.get(entity_id)
             if state is None or state.state != HVACMode.HEAT:
                 continue
@@ -669,6 +807,8 @@ async def _async_apply_heat(
     ):
         for entity_id in members.acs:
             state = hass.states.get(entity_id)
+            if ac_is_held_off(hass, entry_id, entity_id):
+                continue
             if not is_off(state) or not supports_mode(hass, entity_id, HVACMode.HEAT):
                 continue
             if not await _async_set_hvac_mode(hass, entity_id, HVACMode.HEAT):
@@ -695,7 +835,9 @@ async def _async_apply_heat(
             state = hass.states.get(entity_id)
             if state is None or state.state != HVACMode.COOL:
                 continue
-            if await _async_set_hvac_mode(hass, entity_id, HVACMode.OFF):
+            if await _async_set_hvac_mode(
+                hass, entity_id, HVACMode.OFF, entry_id=entry_id
+            ):
                 actions.append(
                     SetpointAction(
                         entity_id=entity_id,
@@ -716,6 +858,7 @@ async def _async_apply_cool(
     *,
     requested: float,
     room_temp: float | None,
+    entry_id: str | None = None,
 ) -> list[SetpointAction]:
     actions: list[SetpointAction] = []
 
@@ -723,7 +866,9 @@ async def _async_apply_cool(
         state = hass.states.get(entity_id)
         if is_inactive(state):
             continue
-        if await _async_set_hvac_mode(hass, entity_id, HVACMode.OFF):
+        if await _async_set_hvac_mode(
+            hass, entity_id, HVACMode.OFF, entry_id=entry_id
+        ):
             actions.append(
                 SetpointAction(
                     entity_id=entity_id,
@@ -735,6 +880,8 @@ async def _async_apply_cool(
             )
 
     for entity_id in members.acs:
+        if ac_is_held_off(hass, entry_id, entity_id):
+            continue
         state = hass.states.get(entity_id)
         if is_missing(state) or not supports_mode(hass, entity_id, HVACMode.COOL):
             continue
@@ -923,6 +1070,8 @@ async def async_apply_room_control(
 ) -> ControlResult:
     """Apply Off / Heat / Cool / Heat/Cool control for one room."""
     requested = clamp(requested, MIN_TEMP, MAX_TEMP)
+    config = live_entry_config(hass, entry_id, config)
+    room = live_room(config, room)
     members = discover_room_members(hass, room, config)
     actions: list[SetpointAction] = []
 
@@ -1003,7 +1152,7 @@ async def async_apply_room_control(
             demand_cap = TRV_DEFAULT_MAX
 
     if path == PATH_OFF:
-        actions.extend(await async_turn_room_off(hass, members))
+        actions.extend(await async_turn_room_off(hass, members, entry_id=entry_id))
         return ControlResult(members=members, path=path, actions=actions)
 
     trv_cap = (
@@ -1027,8 +1176,10 @@ async def async_apply_room_control(
             await _async_apply_heat_pump(
                 hass,
                 members,
+                config,
                 requested=requested,
                 room_temp=room_temp,
+                entry_id=entry_id,
             )
         )
     elif allow_heat:
@@ -1040,7 +1191,9 @@ async def async_apply_room_control(
                 config, requested=requested, room_temp=room_temp, trv_cap=trv_cap
             )
         ):
-            actions.extend(await _async_release_heat_pump(hass, members))
+            actions.extend(
+                await _async_release_heat_pump(hass, members, entry_id=entry_id)
+            )
         actions.extend(
             await _async_apply_heat(
                 hass,
@@ -1051,6 +1204,7 @@ async def async_apply_room_control(
                 requested=requested,
                 room_temp=room_temp,
                 trv_cap=trv_cap,
+                entry_id=entry_id,
             )
         )
 
@@ -1062,6 +1216,7 @@ async def async_apply_room_control(
                 members,
                 requested=requested,
                 room_temp=room_temp,
+                entry_id=entry_id,
             )
         )
 
@@ -1079,7 +1234,11 @@ async def async_apply_room_control(
         )
 
     if config.runaway_guard:
-        actions.extend(await async_runaway_guard(hass, members, requested, config))
+        actions.extend(
+            await async_runaway_guard(
+                hass, members, requested, config, entry_id=entry_id
+            )
+        )
 
     return ControlResult(
         members=discover_room_members(hass, room, config),
@@ -1106,6 +1265,8 @@ async def async_runaway_guard(
     members: RoomMembers,
     requested: float,
     config: ThermostatBlueprintConfig,
+    *,
+    entry_id: str | None = None,
 ) -> list[SetpointAction]:
     """Switch off a unit that has driven past the room setpoint."""
     tol = max(config.runaway_guard_tolerance, 0.0)
@@ -1133,7 +1294,9 @@ async def async_runaway_guard(
             heating=heating, cooling=cooling, temp=temp, setpoint=requested, tol=tol
         ):
             continue
-        if await _async_set_hvac_mode(hass, entity_id, HVACMode.OFF):
+        if await _async_set_hvac_mode(
+            hass, entity_id, HVACMode.OFF, entry_id=entry_id
+        ):
             actions.append(
                 SetpointAction(
                     entity_id=entity_id,
@@ -1162,7 +1325,9 @@ async def async_runaway_guard(
             heating=True, cooling=False, temp=temp, setpoint=requested, tol=tol
         ):
             continue
-        if await _async_set_hvac_mode(hass, entity_id, HVACMode.OFF):
+        if await _async_set_hvac_mode(
+            hass, entity_id, HVACMode.OFF, entry_id=entry_id
+        ):
             actions.append(
                 SetpointAction(
                     entity_id=entity_id,

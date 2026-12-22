@@ -43,7 +43,7 @@ from .blueprint import (
     async_room_display_name,
     integration_owns_dial,
 )
-from .config_model import entry_has_stored_rooms
+from .config_model import config_from_entry_data, entry_has_stored_rooms
 from .const import (
     ATTR_ACTIVE_SCHEDULE_ID,
     ATTR_ACTIVE_SCHEDULE_NAME,
@@ -85,7 +85,12 @@ from .control_logic import (
     KEY_HOLD_UNTIL,
     observe_central_command,
 )
-from .controller import async_apply_room_control
+from .controller import (
+    async_apply_room_control,
+    live_entry_config,
+    live_room,
+    observe_ac_mode,
+)
 from .helpers import (
     async_persist_room_target,
     read_room_target,
@@ -493,6 +498,20 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
             self._attr_hvac_action = aggregate_hvac_action(self.hass, result.members)
         self._retarget_listeners()
 
+    def _refresh_live_config(self) -> None:
+        """Take the options stored for this entry before the next decision."""
+        if entry_has_stored_rooms(self._entry.data):
+            refreshed = config_from_entry_data(dict(self._entry.data))
+            bucket = self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id)
+            if isinstance(bucket, dict):
+                bucket["config"] = refreshed
+        else:
+            refreshed = live_entry_config(
+                self.hass, self._entry.entry_id, self._config
+            )
+        self._config = refreshed
+        self._room = live_room(refreshed, self._room)
+
     def _update_shared_config(self, refreshed: ThermostatBlueprintConfig) -> None:
         for room in refreshed.rooms:
             if room.area_id == self._room.area_id:
@@ -613,6 +632,16 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
     @callback
     def _async_member_changed(self, event: Event) -> None:
         entity_id = event.data.get(ATTR_ENTITY_ID)
+        if entity_id in self._members.acs:
+            old_state = event.data.get("old_state")
+            new_state = event.data.get("new_state")
+            observe_ac_mode(
+                self.hass,
+                self._entry.entry_id,
+                entity_id,
+                None if old_state is None else str(old_state.state),
+                None if new_state is None else str(new_state.state),
+            )
         central_kind = "ignore"
         if entity_id == self._config.central_climate:
             new_state = event.data.get("new_state")
@@ -689,6 +718,8 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
                 )
                 if refreshed is not None:
                     self._update_shared_config(refreshed)
+        else:
+            self._refresh_live_config()
 
         if await self._async_apply_schedule():
             return
@@ -728,6 +759,7 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
             return
         self._applying = True
         try:
+            self._refresh_live_config()
             await self._async_persist_target()
             result = await async_apply_room_control(
                 self.hass,

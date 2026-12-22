@@ -17,7 +17,9 @@ from homeassistant.helpers.typing import ConfigType
 
 from .boiler_history import async_setup_boiler_history
 from .blueprint import async_read_blueprint_config
+from .ac_hold import async_get_ac_holds, async_setup_ac_holds
 from .central_hold import async_get_central_holds, async_setup_central_holds
+from .controller import load_ac_holds
 from .control_logic import CENTRAL_CONTROL, KEY_HOLD_UNTIL
 from .config_model import (
     config_from_entry_data,
@@ -88,6 +90,7 @@ async def async_setup(hass: HomeAssistant, _config: ConfigType) -> bool:
     """Register services and the Lovelace schedule card static path."""
     await async_setup_schedule_store(hass)
     await async_setup_central_holds(hass)
+    await async_setup_ac_holds(hass)
     await async_setup_boiler_history(hass)
     await async_register_services(hass)
     await async_register_schedule_services(hass)
@@ -99,6 +102,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Resolve thermostat config, then register climate platforms."""
     await async_setup_schedule_store(hass)
     await async_setup_central_holds(hass)
+    await async_setup_ac_holds(hass)
     await async_setup_boiler_history(hass)
     await async_register_services(hass)
     await async_register_schedule_services(hass)
@@ -165,6 +169,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "hub_coordinator": coordinator,
         CENTRAL_CONTROL: {KEY_HOLD_UNTIL: expiry} if expiry is not None else {},
     }
+    load_ac_holds(hass, entry.entry_id)
     _LOGGER.debug(
         "Loaded %s room(s) for config entry %s",
         len(config.rooms),
@@ -201,3 +206,6 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     holds = async_get_central_holds(hass)
     if holds is not None:
         await holds.async_remove_entry(entry.entry_id)
+    ac_holds = async_get_ac_holds(hass)
+    if ac_holds is not None:
+        ac_holds.set_held(entry.entry_id, set())
