@@ -504,6 +504,51 @@ def calls_for_boiler(
     return kept
 
 
+_AC_MISSING = frozenset({None, "unavailable", "unknown"})
+_AC_HOLD_RELEASE = frozenset({"heat", "cool", "heat_cool", "auto"})
+_AC_HEATING = frozenset({"heat", "heat_cool", "auto"})
+
+
+def split_is_heating(mode: str | None) -> bool:
+    """Return True when the split is in a mode that can heat the room."""
+    return mode in _AC_HEATING
+
+
+def ac_mode_releases_hold(mode: str | None) -> bool:
+    """Return True when the occupant chose a heat or cool mode."""
+    return mode in _AC_HOLD_RELEASE
+
+
+def previous_ac_mode(old_mode: str | None, last_active: str | None) -> str | None:
+    """Return the mode the unit left, including across a missing report."""
+    if old_mode not in _AC_MISSING and old_mode != "off":
+        return old_mode
+    if last_active not in _AC_MISSING and last_active != "off":
+        return last_active
+    return old_mode
+
+
+def occupant_switched_ac_off(
+    *,
+    old_mode: str | None,
+    new_mode: str | None,
+    last_active: str | None,
+    commanded_at: float | None,
+    now: float,
+) -> bool:
+    """Return True when this off is the occupant, not this integration.
+
+    A report that passes through unavailable still counts. A restore from no
+    previous state does not.
+    """
+    if new_mode != "off":
+        return False
+    previous = previous_ac_mode(old_mode, last_active)
+    if previous in _AC_MISSING or previous == "off":
+        return False
+    return not ac_off_was_ours(commanded_at, now)
+
+
 def split_may_run(
     *,
     ac_assist: bool,

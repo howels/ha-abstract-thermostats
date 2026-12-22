@@ -90,6 +90,7 @@ from .controller import (
     live_entry_config,
     live_room,
     observe_ac_mode,
+    remember_ac_modes,
 )
 from .helpers import (
     async_persist_room_target,
@@ -476,6 +477,7 @@ class AbstractRoomClimate(ClimateEntity, RestoreEntity):
 
     def _refresh_from_members(self) -> None:
         self._members = discover_room_members(self.hass, self._room, self._config)
+        remember_ac_modes(self.hass, self._entry.entry_id, self._members.acs)
         self._attr_native_current_temperature = self._members.room_temp
         if self._attr_hvac_mode == HVACMode.OFF:
             self._attr_hvac_action = HVACAction.OFF

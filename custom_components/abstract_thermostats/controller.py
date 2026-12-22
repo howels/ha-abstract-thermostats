@@ -78,7 +78,9 @@ from .control_logic import (
     RoomCall,
     SATISFIED_MARGIN,
     ac_heat_should_stop,
-    ac_off_was_ours,
+    ac_mode_releases_hold,
+    occupant_switched_ac_off,
+    split_is_heating,
     split_may_run,
     calls_for_boiler,
     choose_heat_route,
@@ -143,6 +145,7 @@ def _ac_hold_bucket(hass: HomeAssistant, entry_id: str) -> dict:
     bucket = hass.data.setdefault(DOMAIN, {}).setdefault(entry_id, {})
     bucket.setdefault("ac_user_off", set())
     bucket.setdefault("ac_commanded_off", {})
+    bucket.setdefault("ac_last_active", {})
     return bucket
 
 
@@ -181,15 +184,29 @@ def observe_ac_mode(
     bucket = _ac_hold_bucket(hass, entry_id)
     held: set[str] = bucket["ac_user_off"]
     commanded: dict[str, float] = bucket["ac_commanded_off"]
-    if new_mode == HVACMode.OFF and old_mode not in (None, HVACMode.OFF, "unavailable", "unknown"):
+    last_active: dict[str, str] = bucket["ac_last_active"]
+    if new_mode in (None, "unavailable", "unknown"):
+        if old_mode not in (None, HVACMode.OFF, "unavailable", "unknown"):
+            last_active[entity_id] = old_mode
+        return
+    if new_mode == HVACMode.OFF:
         commanded_at = commanded.pop(entity_id, None)
-        if ac_off_was_ours(commanded_at, dt_util.utcnow().timestamp()):
+        occupant = occupant_switched_ac_off(
+            old_mode=old_mode,
+            new_mode=new_mode,
+            last_active=last_active.get(entity_id),
+            commanded_at=commanded_at,
+            now=dt_util.utcnow().timestamp(),
+        )
+        last_active.pop(entity_id, None)
+        if not occupant:
             return
         if entity_id not in held:
             held.add(entity_id)
             _save_ac_holds(hass, entry_id)
         return
-    if new_mode not in (HVACMode.OFF, "unavailable", "unknown") and entity_id in held:
+    last_active[entity_id] = new_mode
+    if ac_mode_releases_hold(new_mode) and entity_id in held:
         held.discard(entity_id)
         _save_ac_holds(hass, entry_id)
 
@@ -216,6 +233,18 @@ def live_room(
         if candidate.area_id == room.area_id:
             return candidate
     return room
+
+
+def remember_ac_modes(
+    hass: HomeAssistant, entry_id: str, entity_ids: list[str]
+) -> None:
+    """Record the current mode of each split that is not off or missing."""
+    last_active = _ac_hold_bucket(hass, entry_id)["ac_last_active"]
+    for entity_id in entity_ids:
+        state = hass.states.get(entity_id)
+        if state is None or state.state in (HVACMode.OFF, "unavailable", "unknown"):
+            continue
+        last_active[entity_id] = str(state.state)
 
 
 def load_ac_holds(hass: HomeAssistant, entry_id: str) -> None:
@@ -253,6 +282,8 @@ async def _async_set_hvac_mode(
         )
     except HomeAssistantError:
         _LOGGER.exception("Failed to set %s to %s", entity_id, mode)
+        if mode == HVACMode.OFF and entry_id:
+            _ac_hold_bucket(hass, entry_id)["ac_commanded_off"].pop(entity_id, None)
         return False
     return True
 
@@ -523,7 +554,7 @@ def _heat_rooms(
                 ac_assist=config.ac_assist,
                 ac_policy=config.ac_policy,
                 held_off=entity_id in held,
-                already_heating=state is not None and state.state == HVACMode.HEAT,
+                already_heating=state is not None and split_is_heating(state.state),
             ):
                 has_heat_pump = True
                 break
@@ -559,7 +590,7 @@ def _areas_with_heat_pump_on(
     for other in config.rooms:
         for entity_id in other.acs:
             state = hass.states.get(entity_id)
-            if state is not None and state.state == HVACMode.HEAT:
+            if state is not None and split_is_heating(state.state):
                 running.add(other.area_id)
                 break
     return running
@@ -617,7 +648,7 @@ async def _async_apply_heat_pump(
     if room_temp is not None and ac_heat_should_stop(room_temp, requested):
         for entity_id in members.acs:
             state = hass.states.get(entity_id)
-            if state is None or state.state != HVACMode.HEAT:
+            if state is None or not split_is_heating(state.state):
                 continue
             if await _async_set_hvac_mode(
                 hass, entity_id, HVACMode.OFF, entry_id=entry_id
@@ -640,7 +671,7 @@ async def _async_apply_heat_pump(
         state = hass.states.get(entity_id)
         if is_missing(state) or not supports_mode(hass, entity_id, HVACMode.HEAT):
             continue
-        already_heating = state is not None and state.state == HVACMode.HEAT
+        already_heating = state is not None and split_is_heating(state.state)
         if not split_may_run(
             ac_assist=config.ac_assist,
             ac_policy=config.ac_policy,
@@ -676,7 +707,7 @@ async def _async_release_heat_pump(
     actions: list[SetpointAction] = []
     for entity_id in members.acs:
         state = hass.states.get(entity_id)
-        if state is None or state.state != HVACMode.HEAT:
+        if state is None or not split_is_heating(state.state):
             continue
         if await _async_set_hvac_mode(
             hass, entity_id, HVACMode.OFF, entry_id=entry_id
@@ -757,7 +788,7 @@ async def _async_apply_heat(
     if room_temp is not None and ac_heat_should_stop(room_temp, requested):
         for entity_id in members.acs:
             state = hass.states.get(entity_id)
-            if state is None or state.state != HVACMode.HEAT:
+            if state is None or not split_is_heating(state.state):
                 continue
             if await _async_set_hvac_mode(
                 hass, entity_id, HVACMode.OFF, entry_id=entry_id
@@ -779,7 +810,7 @@ async def _async_apply_heat(
             if ac_is_held_off(hass, entry_id, entity_id):
                 continue
             state = hass.states.get(entity_id)
-            if state is None or state.state != HVACMode.HEAT:
+            if state is None or not split_is_heating(state.state):
                 continue
             unit_temp = attr_float(hass, entity_id, ATTR_CURRENT_TEMPERATURE)
             setpoint, reason = heating_setpoint(

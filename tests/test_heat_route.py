@@ -34,6 +34,9 @@ normalise_rating = logic.normalise_rating
 previous_route = logic.previous_route
 ac_off_was_ours = logic.ac_off_was_ours
 split_may_run = logic.split_may_run
+occupant_switched_ac_off = logic.occupant_switched_ac_off
+ac_mode_releases_hold = logic.ac_mode_releases_hold
+split_is_heating = logic.split_is_heating
 
 ELECTRICITY = 0.280896
 GAS = 0.08584
@@ -198,10 +201,42 @@ class RouteTests(unittest.TestCase):
 
     def test_an_off_we_commanded_is_not_a_manual_off(self) -> None:
         self.assertTrue(ac_off_was_ours(100.0, 150.0))
+        self.assertTrue(ac_off_was_ours(100.0, 190.0))
         self.assertTrue(ac_off_was_ours(100.0, 220.0))
         self.assertFalse(ac_off_was_ours(100.0, 220.1))
         self.assertFalse(ac_off_was_ours(None, 150.0))
         self.assertFalse(ac_off_was_ours(100.0, 400.0))
+        self.assertTrue(
+            occupant_switched_ac_off(
+                old_mode="unavailable",
+                new_mode="off",
+                last_active="heat",
+                commanded_at=None,
+                now=190.0,
+            )
+        )
+        self.assertFalse(
+            occupant_switched_ac_off(
+                old_mode="unavailable",
+                new_mode="off",
+                last_active="heat",
+                commanded_at=100.0,
+                now=190.0,
+            )
+        )
+        self.assertFalse(
+            occupant_switched_ac_off(
+                old_mode=None,
+                new_mode="off",
+                last_active=None,
+                commanded_at=None,
+                now=190.0,
+            )
+        )
+        self.assertFalse(ac_mode_releases_hold("fan_only"))
+        self.assertTrue(ac_mode_releases_hold("heat"))
+        self.assertTrue(split_is_heating("heat_cool"))
+        self.assertFalse(split_is_heating("fan_only"))
 
     def test_assist_off_does_not_start_a_stopped_split(self) -> None:
         self.assertFalse(
